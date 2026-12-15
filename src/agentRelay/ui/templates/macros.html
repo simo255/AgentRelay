@@ -1,0 +1,12 @@
+{% macro duration(s) -%}
+{% if s is none %}–{% elif s >= 3600 %}{{ (s//3600)|int }} h {{ ((s%3600)//60)|int }} min{% elif s >= 60 %}{{ (s//60)|int }} min {{ (s%60)|int }} s{% elif s < 1 %}&lt; 1 s{% else %}{{ s|round|int }} s{% endif %}
+{%- endmacro %}
+{% macro stamp(dt, mode='') %}<time datetime="{{ dt|iso }}" data-mode="{{ mode }}">{{ dt.strftime('%b %d, %H:%M') }} UTC</time>{% endmacro %}
+{% macro state(key, states) %}<span class="state {{ key }}">{{ states[key][0] }}</span>{% endmacro %}
+{% macro heading(t, follow_up) %}{{ 'Result from other bots' if follow_up else t.title }}{% endmacro %}
+{% macro fix(p) %}
+<p>{{ p.what }}</p>
+<p><b>Why.</b> {{ p.why }}</p>
+<b>What to do</b>
+<ol>{% for step in p.steps %}<li>{{ step }}</li>{% endfor %}</ol>
+{% endmacro %}

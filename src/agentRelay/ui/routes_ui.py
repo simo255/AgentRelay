@@ -1,0 +1,97 @@
+"""Dashboard UI routes and Server-Sent Events (/ui/stream)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import AsyncIterator
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.templating import Jinja2Templates
+
+from agentRelay.auth import require_ui_auth
+from agentRelay.ui.monitor import detail, overview, utc
+from agentRelay.ui.setup_guide import guides
+
+templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
+templates.env.filters["iso"] = lambda dt: utc(dt).isoformat()
+
+router = APIRouter(prefix="/ui", tags=["ui"], dependencies=[Depends(require_ui_auth)])
+
+
+@router.get("", response_class=HTMLResponse)
+@router.get("/", response_class=HTMLResponse)
+async def dashboard_page(request: Request) -> HTMLResponse:
+    state = request.app.state
+    ctx = await overview(state)
+    ctx["guides"] = guides(state.auth_manager.base_url)
+    return templates.TemplateResponse(request, "dashboard.html", ctx)
+
+
+@router.get("/partials/exchanges", response_class=HTMLResponse)
+async def exchanges_panel(request: Request) -> HTMLResponse:
+    return templates.TemplateResponse(request, "exchanges.html", await overview(request.app.state))
+
+
+@router.get("/partials/exchange/{task_id}", response_class=HTMLResponse)
+async def exchange_panel(request: Request, task_id: str) -> HTMLResponse:
+    state = request.app.state
+    task = await state.repository.get_task(task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="Exchange not found")
+    return templates.TemplateResponse(request, "exchange.html", await detail(state, task))
+
+
+@router.post("/dispatch")
+async def ui_dispatch_task(
+    request: Request,
+    from_agent: str = Form(...),
+    to_agent: str = Form(...),
+    title: str = Form(...),
+    instructions: str = Form(...),
+) -> JSONResponse:
+    # Browsers resend Basic credentials, so a form on another site must not create messages.
+    if request.headers.get("sec-fetch-site", "same-origin") != "same-origin":
+        raise HTTPException(status_code=403, detail="Cross-site request refused")
+    try:
+        task, _ = await request.app.state.router.assign_task(
+            from_agent=from_agent,
+            to_agent=to_agent,
+            title=title,
+            instructions=instructions,
+            wake_target=True,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return JSONResponse({"id": task.id})
+
+
+@router.get("/stream")
+async def ui_sse_stream(request: Request) -> StreamingResponse:
+    """Server-Sent Events stream for live updates."""
+    event_bus = request.app.state.event_bus
+
+    async def event_generator() -> AsyncIterator[str]:
+        yield "event: connected\ndata: {}\n\n"
+        async with event_bus.subscribe() as queue:
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=15.0)
+                    payload = json.dumps(event.model_dump(mode="json"))
+                    yield f"event: {event.event_type}\ndata: {payload}\n\n"
+                except TimeoutError:
+                    yield ": keep-alive\n\n"
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )

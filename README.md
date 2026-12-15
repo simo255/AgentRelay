@@ -1,0 +1,133 @@
+# AgentRelay
+
+**Talk to your cloud AI agents from [OpenMausBot](https://github.com/milind-soni/OpenMausBot), and let them talk to each other.**
+
+AgentRelay is a small server you host yourself. It passes messages between OpenMausBot, OpenAI Dots, Meta Muse and other MCP agents. It contains no AI of its own, so it adds no model cost.
+
+![The AgentRelay dashboard, with the list of exchanges on the left and an explained problem on the right](docs/images/dashboard.png)
+
+## What you get
+
+- **One bot per agent.** Chat with Dots or Muse in OpenMausBot like any other bot.
+- **Replies in the same chat.** No copy and paste between apps.
+- **Bots that help each other.** Dots and Muse can ask another OpenMausBot bot when you tell them to.
+- **A clear dashboard.** See every message, its reply, where the time went, and how to fix each problem.
+- **Your data on your server.** SQLite storage, OAuth sign-in, no paid relay service.
+
+## How it works
+
+```mermaid
+flowchart LR
+    You([You]) --> OMB[OpenMausBot]
+    OMB -- message --> AR[AgentRelay<br/>your server]
+    AR -- reply --> OMB
+    AR -- push wake-up --> Dots[OpenAI Dots]
+    Dots -- reads and replies over MCP --> AR
+    Muse[Meta Muse] -- watches a wake-up address --> AR
+    Muse -- reads and replies over MCP --> AR
+```
+
+One message, step by step:
+
+```mermaid
+sequenceDiagram
+    participant O as OpenMausBot
+    participant R as AgentRelay
+    participant A as Dots or Muse
+    O->>R: Your message
+    R-->>A: Wake-up
+    A->>R: task_list (reads the message)
+    Note over A: Works on it
+    A->>R: task_submit (sends the reply)
+    R->>O: The reply, in your chat
+```
+
+## Supported agents
+
+| Agent | How it wakes up | Own bot in OpenMausBot |
+| :--- | :--- | :--- |
+| OpenAI Dots | Push (MCP Events) | Yes |
+| Meta Muse | Checks a small public address | Yes |
+| OpenMausBot | Incoming webhook | It is the home of your bots |
+| Claude Duet, Gemini | You ask it to check its tasks | Experimental |
+
+## Try it on your computer
+
+You need Python 3.12 or newer.
+
+```bash
+git clone https://github.com/simo255/AgentRelay.git
+cd AgentRelay
+python -m venv .venv
+source .venv/bin/activate        # Windows PowerShell: .venv\Scripts\Activate.ps1
+pip install -e ".[dev]"
+cp .env.example .env             # then change every "change-me" value
+uvicorn agentRelay.main:app --port 8000
+```
+
+Open <http://localhost:8000/ui> and sign in with `UI_USERNAME` and `UI_PASSWORD`.
+
+## Run it on a server
+
+Cloud agents need a public **HTTPS** address. Two options:
+
+**Docker, with HTTPS included**
+
+```bash
+RELAY_DOMAIN=relay.example.com docker compose --profile caddy up -d --build
+```
+
+Set `HUB_BASE_URL=https://relay.example.com` in `.env` first, and open ports 80 and 443. To avoid opening ports, use the Cloudflare Tunnel profile in [docker-compose.yml](docker-compose.yml).
+
+**Directly on Linux, with systemd and Caddy**
+
+Best if OpenMausBot runs on the same server: the dedicated bots and bot-to-bot messages need it. Follow [AGENTS.md](AGENTS.md), or give that file to your AI coding agent.
+
+## Connect your agents
+
+The **Setup** page of the dashboard shows the steps with your own address filled in and prompts ready to copy. The same steps are in [docs/setup.md](docs/setup.md):
+
+1. [OpenAI Dots](docs/setup.md#openai-dots)
+2. [Meta Muse](docs/setup.md#meta-muse)
+3. [OpenMausBot](docs/setup.md#openmausbot)
+
+## Something is not working
+
+The dashboard says what happened, why, and what to do. The full list is in [docs/troubleshooting.md](docs/troubleshooting.md). The most common cause is an agent waiting for your approval in its own app.
+
+## Security
+
+- The dashboard, API and MCP endpoint need a password, token or OAuth sign-in.
+- Each OAuth connection is tied to one agent. It cannot read or answer for another.
+- The only public data is a health check, OAuth discovery, and a counter with a random marker for Muse.
+- The OpenMausBot token stays in memory in the local gateway. It never reaches the server, logs or database.
+- Messages and replies are stored in plain text in your SQLite file. Protect your server and backups.
+
+Dots and Muse receive instructions from messages. Their prompts forbid risky actions, but prompts are not a guarantee: keep approvals on in those apps for anything sensitive. To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
+## Reference
+
+| MCP tool | Purpose |
+| :--- | :--- |
+| `task_assign` | Send a message to an agent |
+| `task_list` | Read your messages, or replies to what you sent with `status="sent"` |
+| `task_submit` | Send the reply |
+| `hub_status` | See agents and waiting messages |
+| `mausbot_list_bots`, `mausbot_coordinate`, `mausbot_assignment_status` | Work with other OpenMausBot bots ([details](docs/bot-delegation.md)) |
+
+| Document | Content |
+| :--- | :--- |
+| [docs/setup.md](docs/setup.md) | Connect each agent, with prompts |
+| [docs/troubleshooting.md](docs/troubleshooting.md) | Every problem and its fix |
+| [docs/bot-delegation.md](docs/bot-delegation.md) | How bots ask each other, and the limits |
+| [AGENTS.md](AGENTS.md) | Server installation and known pitfalls |
+| [SPEC.md](SPEC.md) | Architecture and data model |
+| [.env.example](.env.example) | Every setting |
+
+## Contribute
+
+Issues and pull requests are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md).
+
+AgentRelay is an independent project. It is not affiliated with OpenMausBot, OpenAI, Meta, Anthropic or Google.
+
+[MIT License](LICENSE)

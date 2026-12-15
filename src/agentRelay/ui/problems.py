@@ -1,0 +1,136 @@
+"""Every problem the dashboard can report: what it means, why, and how to fix it."""
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Problem:
+    title: str
+    what: str
+    why: str
+    steps: tuple[str, ...]
+
+
+PROBLEMS: dict[str, Problem] = {
+    "not_read": Problem(
+        "The agent has not opened this message",
+        "AgentRelay has the message, but the agent did not read it within two minutes.",
+        "The agent is asleep, its wake-up signal is off, or its connection has expired.",
+        (
+            "Open the agent's own app and check whether it is waiting for your approval.",
+            "Ask it: “Check your AgentRelay tasks.” If that works, only the wake-up is broken.",
+            "Follow the wake-up step for this agent again on the Setup page.",
+        ),
+    ),
+    "no_reply": Problem(
+        "The agent read this message but has not replied",
+        "The agent opened the message more than two minutes ago and has not sent a result.",
+        "It may still be working. Most often, it is waiting for your approval in its own app.",
+        (
+            "Open the agent's own app and look for a question or an approval request.",
+            "Long work such as browsing can take several minutes. Give it time before resending.",
+            "If it asks every time, add the standing rule from the Setup page to its chat.",
+        ),
+    ),
+    "mausbot_reply": Problem(
+        "OpenMausBot has not sent its answer back",
+        "OpenMausBot received the message, but AgentRelay has no result after two minutes.",
+        "Its webhook prompt probably tells it to answer in its own chat only.",
+        (
+            "Open the webhook in OpenMausBot and use the prompt from the Setup page.",
+            "Check that the agent-relay MCP server is enabled in OpenMausBot.",
+            "Send a new message. The old one will not be answered by itself.",
+        ),
+    ),
+    "delivery": Problem(
+        "The wake-up did not reach the agent",
+        "The message is saved, but the agent could not be notified.",
+        "There is no active subscription, or the webhook address is missing or unreachable.",
+        (
+            "Check the agent in the list at the top for a connection problem.",
+            "Follow its wake-up step again on the Setup page.",
+            "The message stays available: ask the agent to check its AgentRelay tasks.",
+        ),
+    ),
+    "timeout": Problem(
+        "No reply before the time limit",
+        "The chat stopped waiting, so this request was closed.",
+        "The agent did not wake up, waited for an approval, or needed more time.",
+        (
+            "Open the agent's own app and check for an approval request.",
+            "Check whether the work was done anyway before sending it again.",
+            "For long work, raise ACP_TIMEOUT_SEC. The default is 900 seconds for Dots and Muse.",
+        ),
+    ),
+    "auth": Problem(
+        "Access was refused",
+        "A service rejected the credentials used for this request.",
+        "The token is wrong, expired, or belongs to another agent.",
+        (
+            "Reconnect AgentRelay in the agent's app.",
+            "On the approval page, choose the identity of that exact agent.",
+            "For OpenMausBot, check that HUB_API_TOKEN is the same on both sides.",
+        ),
+    ),
+    "failed": Problem(
+        "The agent reported a failure",
+        "The agent finished this request without succeeding.",
+        "Its reply or the technical details usually give the reason.",
+        (
+            "Read the reply and the technical details of this exchange.",
+            "Fix the cause, then send the message again.",
+        ),
+    ),
+    "notifications_off": Problem(
+        "Automatic wake-up is turned off",
+        "Messages wait until the agent checks for them by itself.",
+        "DOTS_MCP_EVENTS_ENABLED is false.",
+        ("Set DOTS_MCP_EVENTS_ENABLED=true in .env.", "Restart AgentRelay."),
+    ),
+    "no_subscription": Problem(
+        "Dots is not subscribed",
+        "Dots can connect, but nothing wakes it when a message arrives.",
+        "The subscription was never created, or ChatGPT removed it.",
+        (
+            "In ChatGPT, refresh the AgentRelay connector.",
+            "Send Dots the activation prompt from the Setup page.",
+        ),
+    ),
+    "subscription_expired": Problem(
+        "The Dots subscription needs renewal",
+        "Dots may stop waking up for new messages.",
+        "The renewal date of its subscription has passed or cannot be read.",
+        ("Send Dots the activation prompt from the Setup page again.",),
+    ),
+    "watch_stopped": Problem(
+        "Muse is not watching for messages",
+        "Nothing has read the wake-up address in the last two minutes.",
+        "The watch in Muse was stopped, never created, or cannot reach this server.",
+        (
+            "Ask Muse: “Is my AgentRelay watch still running?”",
+            "If not, send it the watch prompt from the Setup page.",
+            "Check that the wake-up address opens in a browser without signing in.",
+        ),
+    ),
+    "login_expiring": Problem(
+        "The connection expires soon",
+        "This agent will lose access to AgentRelay within three days.",
+        "Connections last 30 days, then need your approval again.",
+        ("Reconnect AgentRelay in the agent's app and choose the same identity.",),
+    ),
+    "login_expired": Problem(
+        "The connection has expired",
+        "This agent can no longer read messages or reply.",
+        "Connections last 30 days, then need your approval again.",
+        ("Reconnect AgentRelay in the agent's app and choose the same identity.",),
+    ),
+}
+
+STATES = {
+    "queued": ("Waiting", "Saved by AgentRelay. The agent has not been notified yet."),
+    "sent": ("Delivered", "The wake-up was sent. The agent has not opened the message yet."),
+    "read": ("Working", "The agent opened the message and has not replied yet."),
+    "answered": ("Answered", "The reply was received and returned to the sender."),
+    "stopped": ("Stopped", "The request was cancelled from the chat. Nothing to fix."),
+    "problem": ("Problem", "Something needs your attention. Open the exchange to see the fix."),
+}

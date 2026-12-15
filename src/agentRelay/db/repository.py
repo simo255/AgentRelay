@@ -1,0 +1,309 @@
+"""Async CRUD repository for AgentRelay."""
+
+from datetime import timedelta
+from typing import Any
+from uuid import uuid4
+
+from sqlalchemy import func, or_, select, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from agentRelay.core.schemas import AgentRead, EventLogRead, TaskRead
+from agentRelay.db.models import Agent, EventLog, Task, utc_now
+
+DEFAULT_AGENTS: list[dict[str, str]] = [
+    {
+        "id": "mausbot",
+        "display_name": "OpenMausBot",
+        "connection_mode": "local_hub",
+        "status": "online",
+    },
+    {
+        "id": "dots",
+        "display_name": "OpenAI Dots",
+        "connection_mode": "mcp_push",
+        "status": "idle",
+    },
+    {
+        "id": "duet",
+        "display_name": "Claude Duet",
+        "connection_mode": "mcp_pull",
+        "status": "idle",
+    },
+    {
+        "id": "gemini",
+        "display_name": "Gemini Agent",
+        "connection_mode": "mcp_pull",
+        "status": "idle",
+    },
+    {
+        "id": "muse",
+        "display_name": "Meta Muse",
+        "connection_mode": "mcp_pull",
+        "status": "idle",
+    },
+]
+
+
+class AgentRelayRepository:
+    """Async repository encapsulating all database operations."""
+
+    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+        self._session_factory = session_factory
+
+    async def seed_default_agents(self) -> None:
+        """Ensure the core agents exist in the database."""
+        async with self._session_factory() as session:
+            for item in DEFAULT_AGENTS:
+                existing = await session.get(Agent, item["id"])
+                if existing is None:
+                    session.add(
+                        Agent(
+                            id=item["id"],
+                            display_name=item["display_name"],
+                            connection_mode=item["connection_mode"],
+                            status=item["status"],
+                            metadata_json={},
+                        )
+                    )
+                else:
+                    existing.connection_mode = item["connection_mode"]
+            await session.commit()
+
+    async def list_agents(self) -> list[AgentRead]:
+        """Return all registered agents ordered by id."""
+        async with self._session_factory() as session:
+            stmt = select(Agent).order_by(Agent.id)
+            rows = (await session.execute(stmt)).scalars().all()
+            return [AgentRead.model_validate(row) for row in rows]
+
+    async def get_agent(self, agent_id: str) -> AgentRead | None:
+        """Return a single agent by id."""
+        async with self._session_factory() as session:
+            row = await session.get(Agent, agent_id)
+            return AgentRead.model_validate(row) if row else None
+
+    async def touch_agent(self, agent_id: str, status: str = "online") -> AgentRead | None:
+        """Update agent last_seen_at and status."""
+        async with self._session_factory() as session:
+            row = await session.get(Agent, agent_id)
+            if row is None:
+                return None
+            row.status = status
+            row.last_seen_at = utc_now()
+            await session.commit()
+            await session.refresh(row)
+            return AgentRead.model_validate(row)
+
+    async def create_task(
+        self,
+        from_agent: str,
+        to_agent: str,
+        title: str,
+        instructions: str,
+        parent_task_id: str | None = None,
+        notify_origin: bool = True,
+    ) -> TaskRead:
+        """Insert a new queued task."""
+        async with self._session_factory() as session:
+            now = utc_now()
+            row = Task(
+                id=str(uuid4()),
+                parent_task_id=parent_task_id,
+                from_agent=from_agent,
+                to_agent=to_agent,
+                title=title,
+                instructions=instructions,
+                notify_origin=notify_origin,
+                status="queued",
+                created_at=now,
+                updated_at=now,
+            )
+            session.add(row)
+            await session.commit()
+            await session.refresh(row)
+            return TaskRead.model_validate(row)
+
+    async def get_task(self, task_id: str) -> TaskRead | None:
+        """Fetch a task by UUID."""
+        async with self._session_factory() as session:
+            row = await session.get(Task, task_id)
+            return TaskRead.model_validate(row) if row else None
+
+    async def list_tasks(
+        self,
+        agent_id: str | None = None,
+        status: str | None = None,
+        limit: int = 50,
+        *,
+        participant: str | None = None,
+        from_agent: str | None = None,
+    ) -> list[TaskRead]:
+        """Filter by recipient, status or either end of a conversation."""
+        async with self._session_factory() as session:
+            stmt = select(Task)
+            if participant:
+                stmt = stmt.where(or_(Task.from_agent == participant, Task.to_agent == participant))
+            if from_agent:
+                stmt = stmt.where(Task.from_agent == from_agent)
+            if agent_id:
+                stmt = stmt.where(Task.to_agent == agent_id)
+            if status in {"pending", "open"}:
+                stmt = stmt.where(Task.status.in_(["queued", "dispatched", "in_progress"]))
+            elif status:
+                stmt = stmt.where(Task.status == status)
+            stmt = stmt.order_by(Task.created_at.desc()).limit(limit)
+            rows = (await session.execute(stmt)).scalars().all()
+            return [TaskRead.model_validate(row) for row in rows]
+
+    async def gateway_signal(self, agent_id: str) -> tuple[int, str | None]:
+        """Return the open count and newest ID of tasks sent by an OpenMausBot ACP bot.
+
+        MCP clients cannot create these tasks: notify_origin is always true for them.
+        """
+        async with self._session_factory() as session:
+            stmt = (
+                select(Task.id, Task.status)
+                .where(
+                    Task.to_agent == agent_id,
+                    Task.from_agent == "mausbot",
+                    Task.notify_origin.is_(False),
+                )
+                .order_by(Task.created_at.desc())
+                .limit(50)
+            )
+            rows = (await session.execute(stmt)).all()
+        pending = sum(row.status in {"queued", "dispatched", "in_progress"} for row in rows)
+        return pending, rows[0].id if rows else None
+
+    async def steer(self, task_id: str, correction: str) -> bool:
+        async with self._session_factory() as session:
+            result = await session.execute(
+                update(Task).where(
+                    Task.id == task_id, Task.from_agent == "mausbot", Task.to_agent == "dots",
+                    Task.notify_origin.is_(False),
+                    Task.status.in_(["queued", "dispatched", "in_progress"]),
+                ).values(
+                    title="Updated: " + correction[:240],
+                    instructions=Task.instructions + "\n\n[User update] (latest takes priority)\n"
+                    + correction,
+                    steer_unread=True, updated_at=utc_now(),
+                )
+            )
+            await session.commit()
+            return result.rowcount == 1
+
+    async def mark_listed(self, task_id: str, instructions: str) -> None:
+        # Never acknowledge a correction that arrived after this list snapshot.
+        async with self._session_factory() as session:
+            await session.execute(
+                update(Task).where(Task.id == task_id, Task.instructions == instructions,
+                                   Task.steer_unread.is_(True)).values(steer_unread=False)
+            )
+            await session.commit()
+
+    async def needs_reread(self, task_id: str) -> bool:
+        async with self._session_factory() as session:
+            return bool(await session.scalar(
+                select(Task.steer_unread).where(Task.id == task_id)
+            ))
+
+    async def update_task_status(
+        self,
+        task_id: str,
+        status: str,
+        result: str | None = None,
+        error_message: str | None = None,
+    ) -> TaskRead | None:
+        """Update task status and optional result/error."""
+        async with self._session_factory() as session:
+            row = await session.get(Task, task_id)
+            if row is None:
+                return None
+            row.status = status
+            if result is not None:
+                row.result = result
+            if error_message is not None:
+                row.error_message = error_message
+            row.updated_at = utc_now()
+            await session.commit()
+            await session.refresh(row)
+            return TaskRead.model_validate(row)
+
+    async def transition_task_status(
+        self,
+        task_id: str,
+        allowed_from: set[str],
+        new_status: str,
+        result: str | None = None,
+        error_message: str | None = None,
+    ) -> TaskRead | None:
+        """Atomically transition task status only if current status is in allowed_from."""
+        async with self._session_factory() as session:
+            values: dict[str, Any] = {
+                "status": new_status,
+                "updated_at": utc_now(),
+            }
+            if result is not None:
+                values["result"] = result
+            if error_message is not None:
+                values["error_message"] = error_message
+            stmt = (
+                update(Task)
+                .where(Task.id == task_id, Task.status.in_(list(allowed_from)))
+                .values(**values)
+            )
+            res = await session.execute(stmt)
+            if (res.rowcount or 0) == 0:
+                await session.rollback()
+                return None
+            await session.commit()
+            row = await session.get(Task, task_id)
+            return TaskRead.model_validate(row) if row else None
+
+    async def count_pending_tasks_by_agent(self) -> dict[str, int]:
+        """Return count of queued/dispatched/in_progress tasks grouped by to_agent."""
+        async with self._session_factory() as session:
+            stmt = (
+                select(Task.to_agent, func.count(Task.id))
+                .where(Task.status.in_(["queued", "dispatched", "in_progress"]))
+                .group_by(Task.to_agent)
+            )
+            rows = (await session.execute(stmt)).all()
+            return {agent_id: int(count) for agent_id, count in rows}
+
+    async def log_event(
+        self,
+        event_type: str,
+        source_agent: str,
+        target_agent: str | None = None,
+        payload_json: dict[str, Any] | None = None,
+    ) -> EventLogRead:
+        """Persist an event log record."""
+        async with self._session_factory() as session:
+            row = EventLog(
+                event_type=event_type,
+                source_agent=source_agent,
+                target_agent=target_agent,
+                payload_json=payload_json or {},
+                created_at=utc_now(),
+            )
+            session.add(row)
+            await session.commit()
+            await session.refresh(row)
+            return EventLogRead.model_validate(row)
+
+    async def events_for_window(self, task: TaskRead) -> list[EventLogRead]:
+        """Return the events recorded while a task was open."""
+        async with self._session_factory() as session:
+            stmt = select(EventLog).where(EventLog.created_at >= task.created_at)
+            if task.status in {"completed", "failed"}:
+                stmt = stmt.where(EventLog.created_at <= task.updated_at + timedelta(minutes=1))
+            rows = (await session.execute(stmt.order_by(EventLog.id).limit(2000))).scalars().all()
+            return [EventLogRead.model_validate(row) for row in rows]
+
+    async def list_events(self, limit: int = 50) -> list[EventLogRead]:
+        """Return recent event logs in reverse chronological order."""
+        async with self._session_factory() as session:
+            stmt = select(EventLog).order_by(EventLog.id.desc()).limit(limit)
+            rows = (await session.execute(stmt)).scalars().all()
+            return [EventLogRead.model_validate(row) for row in rows]

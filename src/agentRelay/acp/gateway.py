@@ -1,0 +1,593 @@
+"""NDJSON JSON-RPC 2.0 ACP Gateway compatible with OpenMausBot customAcp."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import time
+from collections import deque
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+import httpx
+
+from agentRelay.acp.native import Native
+from agentRelay.acp.roster import BOT_ID_SETTINGS
+from agentRelay.acp.sessions import VALID_TARGETS, ACPSession, ACPSessionStore
+
+logger = logging.getLogger(__name__)
+
+TARGET_LABELS: dict[str, str] = {
+    "dots": "OpenAI Dots (AgentRelay)",
+    "duet": "Claude Duet (AgentRelay)",
+    "gemini": "Gemini Agent (AgentRelay)",
+    "muse": "Meta Muse (AgentRelay)",
+}
+
+PROGRESS_DELAY = 8.0
+WAIT_SLICE_SEC = 55.0
+
+
+def _config_options(current_target: str, locked: bool = False) -> list[dict[str, Any]]:
+    return [
+        {
+            "id": "model",
+            "name": "Target Agent",
+            "type": "select",
+            "category": "model",
+            "currentValue": current_target,
+            "options": [
+                {"value": tid, "name": TARGET_LABELS[tid]}
+                for tid in ((current_target,) if locked else VALID_TARGETS)
+            ],
+        }
+    ]
+
+
+_MAUSBOT_TIME_MARKER = re.compile(
+    r"Current time when this message was sent:[^\n]*\r?\n+",
+    re.IGNORECASE,
+)
+
+
+def _strip_mausbot_preamble(text: str) -> str:
+    """Strip OpenMausBot's internal system prompt preamble when present."""
+    stripped = text.strip()
+    if "Current time when this message was sent:" not in stripped:
+        return stripped
+    matches = list(_MAUSBOT_TIME_MARKER.finditer(stripped))
+    if not matches:
+        return stripped
+    last_match = matches[-1]
+    prefix = stripped[: last_match.start()]
+    if "OpenMausBot" in prefix or prefix.lstrip().startswith("You are "):
+        remainder = stripped[last_match.end() :].strip()
+        if remainder:
+            return remainder
+    return stripped
+
+
+def _extract_prompt_text(prompt_blocks: Any) -> str:
+    if isinstance(prompt_blocks, str):
+        return _strip_mausbot_preamble(prompt_blocks)
+    if not isinstance(prompt_blocks, list):
+        return ""
+    parts: list[str] = []
+    for block in prompt_blocks:
+        if isinstance(block, dict) and block.get("type") == "text":
+            text = block.get("text")
+            if isinstance(text, str) and text.strip():
+                parts.append(text.strip())
+    return _strip_mausbot_preamble("\n\n".join(parts))
+
+
+class ACPGateway:
+    """Universal ACP Gateway bridging OpenMausBot customAcp <-> AgentRelay."""
+
+    def __init__(
+        self,
+        base_url: str,
+        token: str,
+        default_target: str = "dots",
+        timeout_sec: float = 180.0,
+        session_store: ACPSessionStore | None = None,
+        http_client: httpx.AsyncClient | None = None,
+        write_line: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+        *,
+        bot_id: str = "",
+        socket_path: str = "",
+    ) -> None:
+        if default_target not in VALID_TARGETS:
+            raise ValueError(
+                f"Unsupported target '{default_target}'. Choose from: {VALID_TARGETS}"
+            )
+        self.base_url = base_url.rstrip("/")
+        self.token = token
+        self.default_target = default_target
+        self.bot_id = bot_id if default_target in BOT_ID_SETTINGS else ""
+        self.socket_path = socket_path
+        self.native: dict[str, Native] = {}
+        self.timeout_sec = timeout_sec
+        self.store = session_store or ACPSessionStore()
+        self._external_client = http_client
+        self._write_line_cb = write_line
+        self._write_lock = asyncio.Lock()
+        self._inflight_prompts: dict[str, asyncio.Task[None]] = {}
+        self._steer_locks: dict[str, asyncio.Lock] = {}
+        self._creating: set[str] = set()
+        self._cancel_requested: set[str] = set()
+        self._visible_progress: set[str] = set()
+        self._queues: dict[str, deque[tuple[Any, str]]] = {}
+        self._processed_requests: set[str] = set()
+
+    def _headers(self) -> dict[str, str]:
+        headers = {"Content-Type": "application/json"}
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        return headers
+
+    async def _send(self, payload: dict[str, Any]) -> None:
+        if self._write_line_cb is None:
+            raise RuntimeError("No output writer configured for ACPGateway")
+        async with self._write_lock:
+            await self._write_line_cb(payload)
+
+    async def _reply(self, req_id: Any, result: dict[str, Any]) -> None:
+        await self._send({"jsonrpc": "2.0", "id": req_id, "result": result})
+
+    async def _reply_error(self, req_id: Any, code: int, message: str) -> None:
+        await self._send(
+            {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}
+        )
+
+    async def _emit_text_chunk(self, session_id: str, text: str) -> None:
+        await self._send(
+            {
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": session_id,
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": text},
+                    },
+                },
+            }
+        )
+
+    async def _create_relay_task(
+        self,
+        client: httpx.AsyncClient,
+        session: ACPSession,
+        prompt_text: str,
+        title: str | None = None,
+        wake: bool = True,
+    ) -> str:
+        task_title = (
+            title.strip()[:80]
+            if title and title.strip()
+            else (prompt_text.splitlines()[0][:80] if prompt_text else "MausBot ACP Turn")
+        )
+        payload = {
+            "from_agent": "mausbot",
+            "to_agent": session.target_agent,
+            "title": task_title,
+            "instructions": prompt_text,
+            "wake_target": wake,
+            "notify_origin": False,
+        }
+        resp = await client.post(
+            f"{self.base_url}/api/tasks",
+            json=payload,
+            headers=self._headers(),
+        )
+        resp.raise_for_status()
+        return str(resp.json()["task"]["id"])
+
+    async def _wait_relay_task(
+        self, client: httpx.AsyncClient, task_id: str
+    ) -> dict[str, Any] | None:
+        deadline = time.monotonic() + self.timeout_sec
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining < 0.05:
+                return None
+            slice_sec = max(0.1, min(WAIT_SLICE_SEC, remaining))
+            resp = await client.get(
+                f"{self.base_url}/api/tasks/{task_id}/wait",
+                params={"timeout": round(slice_sec, 2)},
+                headers=self._headers(),
+                timeout=slice_sec + 10.0,
+            )
+            if resp.status_code == 408:
+                continue
+            resp.raise_for_status()
+            return dict(resp.json())
+
+    async def _cancel_relay_task(self, client: httpx.AsyncClient, task_id: str) -> None:
+        try:
+            await client.post(
+                f"{self.base_url}/api/tasks/{task_id}/cancel",
+                headers=self._headers(),
+                timeout=10.0,
+            )
+        except Exception as exc:
+            logger.warning("Failed to cancel relay task %s: %s", task_id, exc)
+
+    async def _steer(self, client: httpx.AsyncClient, session: ACPSession,
+                     req_id: Any, text: str) -> None:
+        sid = session.session_id
+        accepted = False
+        async with self._steer_locks.setdefault(sid, asyncio.Lock()):
+            task_id = session.active_task_id
+            if text and task_id and sid in self._inflight_prompts:
+                try:
+                    response = await client.post(
+                        f"{self.base_url}/api/tasks/{task_id}/steer",
+                        json={"text": text}, headers=self._headers(), timeout=5,
+                    )
+                    accepted = response.status_code == 200 and response.json().get("accepted")
+                except (httpx.HTTPError, ValueError):
+                    logger.warning("Steer request failed for %s", task_id)
+            line = ("\u23e9 Steer queued for the active turn: update received"
+                    if accepted else "\u26a0\ufe0f Steer failed: no active turn")
+            await self._emit_text_chunk(sid, line)
+            await self._reply(req_id, {"stopReason": "end_turn"})
+
+    async def _progress(self, sid: str, task_id: str, target: str) -> None:
+        started = time.monotonic()
+        await asyncio.sleep(PROGRESS_DELAY)
+        first = True
+        while True:
+            elapsed = int(time.monotonic() - started)
+            await self._tool_status(sid, task_id, "in_progress",
+                                    f"Waiting for {target} | {elapsed}s", first)
+            self._visible_progress.add(task_id)
+            first = False
+            await asyncio.sleep(20)
+
+    async def _tool_status(
+        self, sid: str, task_id: str, status: str, title: str, first: bool = False
+    ) -> None:
+        update = {
+            "sessionUpdate": "tool_call" if first else "tool_call_update",
+            "toolCallId": task_id,
+            "title": title,
+            "status": status,
+        }
+        await self._send({"jsonrpc": "2.0", "method": "session/update",
+                          "params": {"sessionId": sid, "update": update}})
+
+    async def _drain(
+        self, session: ACPSession, client: httpx.AsyncClient
+    ) -> None:
+        sid = session.session_id
+        queue = self._queues[sid]
+        try:
+            while queue:
+                req_id, text = queue.popleft()
+                await self._run_prompt_turn(req_id, session, text, client)
+        finally:
+            self._steer_locks.pop(sid, None)
+            self._queues.pop(sid, None)
+            self._inflight_prompts.pop(sid, None)
+
+    async def _run_prompt_turn(
+        self,
+        req_id: Any,
+        session: ACPSession,
+        user_text: str,
+        client: httpx.AsyncClient,
+    ) -> None:
+        task_id: str | None = None
+        listener = None
+        sid = session.session_id
+        native = self.native.get(sid)
+        try:
+            # The dedicated Dot handles continuity across task.assigned events.
+            full_prompt = (
+                user_text
+                if session.target_agent == "dots"
+                else session.format_prompt_with_context(user_text)
+            )
+            clean_title = (
+                user_text.splitlines()[0][:80] if user_text else "MausBot ACP Turn"
+            )
+            self._creating.add(session.session_id)
+            task_id = await self._create_relay_task(
+                client, session, full_prompt, title=clean_title, wake=native is None
+            )
+            self._creating.discard(session.session_id)
+            if session.session_id in self._cancel_requested:
+                raise asyncio.CancelledError
+            session.active_task_id = task_id
+            self.store.save()
+            if native:
+                try:
+                    listener = await asyncio.wait_for(native.attach(
+                        self.socket_path, session, task_id, self.timeout_sec,
+                        lambda: None if sid in self._cancel_requested else self.native.get(sid),
+                    ), 2)
+                except Exception:
+                    logger.warning("Native roster unavailable for this turn")
+                # A normal chat remains usable when native tools are unavailable.
+                response = await client.post(
+                    f"{self.base_url}/api/tasks/{task_id}/dispatch", headers=self._headers()
+                )
+                response.raise_for_status()
+
+            if session.target_agent == "dots":
+                await self._send({
+                    "jsonrpc": "2.0", "method": "session/update",
+                    "params": {"sessionId": session.session_id, "update": {
+                        "sessionUpdate": "available_commands_update",
+                        "availableCommands": [{"name": "steer", "description": "Update this turn",
+                                               "input": {"hint": "Correction"}}],
+                    }},
+                })
+            progress = asyncio.create_task(
+                self._progress(session.session_id, task_id, session.target_agent)
+            )
+            completed = None
+            try:
+                completed = await self._wait_relay_task(client, task_id)
+            finally:
+                progress.cancel()
+                await asyncio.gather(progress, return_exceptions=True)
+                if task_id in self._visible_progress:
+                    self._visible_progress.discard(task_id)
+                    ok = completed and completed.get("status") == "completed"
+                    await self._tool_status(
+                        session.session_id, task_id, "completed" if ok else "failed",
+                        "Reply received" if ok else "Wait ended without a reply",
+                    )
+            # Finish the command acknowledgement before returning the original answer.
+            async with self._steer_locks.setdefault(session.session_id, asyncio.Lock()):
+                session.active_task_id = None
+            if completed is None:
+                await self._cancel_relay_task(client, task_id)
+                await self._emit_text_chunk(
+                    session.session_id,
+                    f"Timed out after {int(self.timeout_sec)}s waiting for {session.target_agent}.",
+                )
+                await self._reply(req_id, {"stopReason": "end_turn"})
+                return
+
+            if completed.get("id") != task_id:
+                raise RuntimeError("Task correlation mismatch")
+
+            status = completed.get("status")
+            if status == "completed":
+                answer = str(completed.get("result") or "")
+                session.append_turn(user_text, answer)
+                await self._emit_text_chunk(session.session_id, answer)
+            else:
+                err = completed.get("error_message") or completed.get("result") or "Task failed"
+                await self._emit_text_chunk(
+                    session.session_id, f"[{session.target_agent} error] {err}"
+                )
+
+            await self._reply(req_id, {"stopReason": "end_turn"})
+        except asyncio.CancelledError:
+            self._cancel_requested.add(sid)
+            if task_id:
+                await self._cancel_relay_task(client, task_id)
+            await self._reply(req_id, {"stopReason": "cancelled"})
+        except Exception as exc:
+            if task_id and native:
+                await self._cancel_relay_task(client, task_id)
+            logger.exception("ACP prompt turn failed")
+            await self._reply_error(req_id, -32603, str(exc))
+        finally:
+            if listener:
+                listener.cancel()
+                await asyncio.gather(listener, return_exceptions=True)
+            self._creating.discard(session.session_id)
+            self._cancel_requested.discard(session.session_id)
+            session.active_task_id = None
+            self.store.save()
+
+    def _bind_native(self, session: ACPSession, params: dict) -> None:
+        self.native.pop(session.session_id, None)
+        if self.bot_id and self.socket_path and session.target_agent == self.default_target:
+            native = Native.discover(params.get("mcpServers", []), self.bot_id)
+            if native:
+                self.native[session.session_id] = native
+
+    async def handle_message(
+        self, message: dict[str, Any], client: httpx.AsyncClient
+    ) -> None:
+        """Process a single incoming JSON-RPC 2.0 request or notification."""
+        method = message.get("method")
+        req_id = message.get("id")
+        params = message.get("params") or {}
+
+        if method == "initialize":
+            await self._reply(
+                req_id,
+                {
+                    "protocolVersion": 1,
+                    "agentInfo": {"name": "agentRelay-acp", "version": "0.1.0"},
+                    "agentCapabilities": {
+                        "loadSession": True,
+                        "promptCapabilities": {
+                            "image": False,
+                            "audio": False,
+                            "embeddedContext": False,
+                        },
+                        "sessionCapabilities": {
+                            "close": {},
+                            "resume": {},
+                        },
+                    },
+                    "authMethods": [],
+                },
+            )
+            return
+
+        if method == "session/new":
+            cwd = str(params.get("cwd", ""))
+            session = self.store.create(target_agent=self.default_target, cwd=cwd)
+            self._bind_native(session, params)
+            await self._reply(
+                req_id,
+                {
+                    "sessionId": session.session_id,
+                    "configOptions": _config_options(session.target_agent, bool(self.bot_id)),
+                },
+            )
+            return
+
+        if method in {"session/load", "session/resume"}:
+            session_id = str(params.get("sessionId", ""))
+            session = self.store.get(session_id)
+            if session is None:
+                await self._reply_error(req_id, -32002, f"Session not found: {session_id}")
+                return
+            if self.bot_id and session_id in self._inflight_prompts:
+                await self._reply_error(req_id, -32602, "Session is busy")
+                return
+            if self.bot_id and session.target_agent != self.default_target:
+                await self._reply_error(req_id, -32602, "Wrong provider for this bot")
+                return
+            session.closed = False
+            self.store.save()
+            self._bind_native(session, params)
+            await self._reply(
+                req_id,
+                {
+                    "sessionId": session.session_id,
+                    "configOptions": _config_options(session.target_agent, bool(self.bot_id)),
+                },
+            )
+            return
+
+        if method in {"session/set_config_option", "session/set_model"}:
+            session_id = str(params.get("sessionId", ""))
+            session = self.store.get(session_id)
+            if session is None:
+                await self._reply_error(req_id, -32002, f"Session not found: {session_id}")
+                return
+            candidate = str(params.get("value") or params.get("modelId") or "").strip().lower()
+            if self.bot_id and candidate != self.default_target:
+                await self._reply_error(
+                    req_id, -32602, f"This bot is bound to {self.default_target}"
+                )
+                return
+            if candidate in VALID_TARGETS:
+                session.target_agent = candidate
+                self.store.save()
+            await self._reply(
+                req_id,
+                {"configOptions": _config_options(session.target_agent, bool(self.bot_id))},
+            )
+            return
+
+        if method == "session/close":
+            session_id = str(params.get("sessionId", ""))
+            session = self.store.get(session_id)
+            if session is not None:
+                self.native.pop(session_id, None)
+                session.closed = True
+                self.store.save()
+            await self._reply(req_id, {})
+            return
+
+        if method == "session/cancel":
+            session_id = str(params.get("sessionId", ""))
+            inflight = self._inflight_prompts.get(session_id)
+            if inflight is not None and not inflight.done():
+                if session_id in self._creating:
+                    self._cancel_requested.add(session_id)
+                elif self.store.get(session_id).active_task_id:
+                    self._cancel_requested.add(session_id)
+                    inflight.cancel()
+                elif self._queues[session_id]:
+                    cancelled_id, _ = self._queues[session_id].popleft()
+                    await self._reply(cancelled_id, {"stopReason": "cancelled"})
+            elif (session := self.store.get(session_id)) and session.active_task_id:
+                await self._cancel_relay_task(client, session.active_task_id)
+            if req_id is not None:
+                await self._reply(req_id, {})
+            return
+
+        if method == "session/prompt":
+            session_id = str(params.get("sessionId", ""))
+            session = self.store.get(session_id)
+            if session is None:
+                await self._reply_error(req_id, -32002, f"Session not found: {session_id}")
+                return
+
+            if self.bot_id and (
+                session.target_agent != self.default_target or session.closed
+            ):
+                await self._reply_error(req_id, -32602, "Invalid session for this bot")
+                return
+            dedup_key = f"{session_id}:{req_id}"
+            if req_id is not None and dedup_key in self._processed_requests:
+                await self._reply(req_id, {"stopReason": "end_turn"})
+                return
+
+            user_text = _extract_prompt_text(params.get("prompt"))
+            if not user_text:
+                await self._reply(req_id, {"stopReason": "end_turn"})
+                return
+
+            if req_id is not None:
+                self._processed_requests.add(dedup_key)
+
+            if session.target_agent == "dots" and user_text.split(maxsplit=1)[0] == "/steer":
+                await self._steer(client, session, req_id, user_text[6:].strip())
+                return
+
+            queue = self._queues.setdefault(session_id, deque())
+            queue.append((req_id, user_text))
+            if session_id not in self._inflight_prompts:
+                self._inflight_prompts[session_id] = asyncio.create_task(
+                    self._drain(session, client)
+                )
+            return
+
+        if req_id is not None:
+            await self._reply_error(req_id, -32601, f"Method not found: {method}")
+
+    async def run_stdio(self) -> None:
+        """Run the NDJSON ACP event loop over sys.stdin and sys.stdout."""
+        import sys
+
+        async def write_stdout(obj: dict[str, Any]) -> None:
+            line = json.dumps(obj, ensure_ascii=False) + "\n"
+            sys.stdout.write(line)
+            sys.stdout.flush()
+
+        self._write_line_cb = write_stdout
+
+        owns_client = self._external_client is None
+        client = self._external_client or httpx.AsyncClient(timeout=30.0)
+        try:
+            while True:
+                raw_line = await asyncio.to_thread(sys.stdin.readline)
+                if not raw_line:
+                    break
+                line = raw_line.strip()
+                if not line:
+                    continue
+                try:
+                    msg = json.loads(line)
+                except json.JSONDecodeError as exc:
+                    logger.warning("Ignoring invalid JSON-RPC line: %s", exc)
+                    continue
+                if isinstance(msg, dict):
+                    await self.handle_message(msg, client)
+        finally:
+            for queue in self._queues.values():
+                queue.clear()
+            for task in list(self._inflight_prompts.values()):
+                if not task.done():
+                    task.cancel()
+            if self._inflight_prompts:
+                await asyncio.gather(*self._inflight_prompts.values(), return_exceptions=True)
+            if owns_client:
+                await client.aclose()

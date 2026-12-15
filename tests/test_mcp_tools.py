@@ -1,0 +1,274 @@
+"""Tests for the MCP tools, Bearer auth, OAuth 2.1 PKCE, and /mcp Streamable HTTP."""
+
+import base64
+import hashlib
+from urllib.parse import parse_qs, urlparse
+
+import httpx
+
+
+async def test_task_mcp_tools(app_instance) -> None:
+    bundle = app_instance.state.mcp_bundle
+
+    # task_assign + task_list
+    assigned = await bundle.task_assign(
+        from_agent="mausbot",
+        to_agent="duet",
+        title="Review spec",
+        instructions="Check architecture entry",
+        wake_target=True,
+    )
+    assert assigned["task_id"]
+    assert assigned["delivery_method"] == "mcp_inbox"
+
+    listed = await bundle.task_list(agent_id="duet", status="queued")
+    assert len(listed) == 1
+    assert listed[0]["task"]["id"] == assigned["task_id"]
+
+    # task_submit
+    submitted = await bundle.task_submit(
+        task_id=assigned["task_id"],
+        agent_id="duet",
+        result="Spec looks solid",
+        status="completed",
+    )
+    assert submitted["status"] == "completed"
+    assert submitted["result"] == "Spec looks solid"
+
+    # hub_status
+    status_data = await bundle.hub_status()
+    agent_ids = {a["id"] for a in status_data["agents"]}
+    assert agent_ids == {"mausbot", "dots", "duet", "gemini", "muse"}
+    assert status_data["total_pending_tasks"] == 0
+
+
+async def test_exposed_tools_and_stale_arguments(app_instance) -> None:
+    server = app_instance.state.mcp_bundle.server
+    assert {t.name for t in await server.list_tools()} == {
+        "task_assign", "task_list", "task_submit", "hub_status",
+        "mausbot_list_bots", "mausbot_coordinate", "mausbot_assignment_status",
+    }
+    # A client with a cached schema may still send arguments that no longer exist.
+    await server.call_tool("task_assign", {
+        "from_agent": "dots", "to_agent": "duet", "title": "Old", "instructions": "x",
+        "context_keys": ["a"],
+    })
+    assert len(await app_instance.state.mcp_bundle.task_list("duet")) == 1
+
+
+async def test_mcp_http_auth_and_oauth_pkce_flow(client: httpx.AsyncClient) -> None:
+    # Unauthenticated request to /mcp (no trailing slash) must return 401 directly (not 307)
+    unauth = await client.post(
+        "/mcp",
+        json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+        follow_redirects=False,
+    )
+    assert unauth.status_code == 401
+    assert "resource_metadata=" in unauth.headers.get("www-authenticate", "")
+
+    # Discovery metadata endpoints (including /mcp scoped & openid-configuration)
+    prm = await client.get("/.well-known/oauth-protected-resource")
+    assert prm.status_code == 200
+    assert prm.json()["resource"] == "http://testserver/mcp"
+
+    prm_mcp = await client.get("/.well-known/oauth-protected-resource/mcp")
+    assert prm_mcp.status_code == 200
+    assert prm_mcp.json()["resource"] == "http://testserver/mcp"
+
+    asm = await client.get("/.well-known/oauth-authorization-server")
+    assert asm.status_code == 200
+    assert asm.json()["token_endpoint"] == "http://testserver/oauth/token"
+
+    oidc = await client.get("/.well-known/openid-configuration")
+    assert oidc.status_code == 200
+    assert oidc.json()["token_endpoint"] == "http://testserver/oauth/token"
+
+    # Dynamic client registration (RFC 7591)
+    reg = await client.post(
+        "/oauth/register",
+        json={"client_name": "Claude Duet", "redirect_uris": ["https://claude.ai/callback"]},
+    )
+    assert reg.status_code == 201
+    client_id = reg.json()["client_id"]
+
+    # PKCE S256 challenge
+    code_verifier = "test-pkce-verifier-string-with-sufficient-entropy-123456"
+    digest = hashlib.sha256(code_verifier.encode("ascii")).digest()
+    code_challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+    # Wrong admin password rejected
+    bad_auth = await client.post(
+        "/oauth/authorize",
+        data={
+            "client_id": client_id,
+            "redirect_uri": "https://claude.ai/callback",
+            "code_challenge": code_challenge,
+            "code_challenge_method": "S256",
+            "state": "xyz",
+            "admin_password": "wrong-password",
+        },
+        follow_redirects=False,
+    )
+    assert bad_auth.status_code == 403
+
+    # Correct admin password issues authorization code
+    good_auth = await client.post(
+        "/oauth/authorize",
+        data={
+            "client_id": client_id,
+            "redirect_uri": "https://claude.ai/callback",
+            "code_challenge": code_challenge,
+            "code_challenge_method": "S256",
+            "state": "xyz",
+            "admin_password": "test-admin-password",
+        },
+        follow_redirects=False,
+    )
+    assert good_auth.status_code == 302
+    location = good_auth.headers["location"]
+    qs = parse_qs(urlparse(location).query)
+    auth_code = qs["code"][0]
+    assert qs["state"][0] == "xyz"
+
+    # Exchange code for Bearer token
+    tok = await client.post(
+        "/oauth/token",
+        data={
+            "grant_type": "authorization_code",
+            "code": auth_code,
+            "redirect_uri": "https://claude.ai/callback",
+            "client_id": client_id,
+            "code_verifier": code_verifier,
+        },
+    )
+    assert tok.status_code == 200
+    access_token = tok.json()["access_token"]
+
+    # Use OAuth access token on Streamable HTTP /mcp initialize
+    init_resp = await client.post(
+        "/mcp/",
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "Accept": "application/json, text/event-stream",
+        },
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": {"name": "pytest-client", "version": "1.0"},
+            },
+        },
+    )
+    assert init_resp.status_code == 200
+    init_result = init_resp.json()["result"]
+    assert init_result["serverInfo"]["name"] == "AgentRelay"
+    assert init_result["capabilities"]["events"] == {}
+    assert init_result["capabilities"]["extensions"]["io.modelcontextprotocol/events"] == {}
+
+    # Negotiating MCP 2.0 (2026-07-28) must preserve protocolVersion
+    init_2026 = await client.post(
+        "/mcp",
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "Accept": "application/json, text/event-stream",
+        },
+        json={
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2026-07-28",
+                "capabilities": {},
+                "clientInfo": {"name": "pytest-client", "version": "1.0"},
+            },
+        },
+    )
+    assert init_2026.status_code == 200
+    assert init_2026.json()["result"]["protocolVersion"] == "2026-07-28"
+
+    # MCP 2.0 server/discover must also advertise events capability
+    disc = await client.post(
+        "/mcp",
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "Accept": "application/json, text/event-stream",
+            "MCP-Protocol-Version": "2026-07-28",
+            "mcp-method": "server/discover",
+        },
+        json={
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "server/discover",
+            "params": {
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                }
+            },
+        },
+    )
+    assert disc.status_code == 200
+    disc_caps = disc.json()["result"]["capabilities"]
+    assert disc_caps["events"] == {}
+    assert disc_caps["extensions"]["io.modelcontextprotocol/events"] == {}
+
+
+async def test_oauth_persistence_and_unknown_client_reconnect(
+    client: httpx.AsyncClient, test_settings
+) -> None:
+    from agentRelay.auth import AuthManager
+
+    # Reconnect with a client_id not currently in memory (e.g. after server restart)
+    code_verifier = "reconnect-verifier-string-with-enough-entropy-7890"
+    digest = hashlib.sha256(code_verifier.encode("ascii")).digest()
+    code_challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+    form_page = await client.get(
+        "/oauth/authorize",
+        params={
+            "client_id": "persisted-chatgpt-client",
+            "redirect_uri": "https://chatgpt.com/connector/oauth/cb",
+            "response_type": "code",
+            "code_challenge": code_challenge,
+            "code_challenge_method": "S256",
+            "state": "reconn",
+        },
+    )
+    assert form_page.status_code == 200
+    assert "persisted-chatgpt-client" in form_page.text
+
+    auth_resp = await client.post(
+        "/oauth/authorize",
+        data={
+            "client_id": "persisted-chatgpt-client",
+            "redirect_uri": "https://chatgpt.com/connector/oauth/cb",
+            "code_challenge": code_challenge,
+            "code_challenge_method": "S256",
+            "state": "reconn",
+            "admin_password": "test-admin-password",
+        },
+        follow_redirects=False,
+    )
+    assert auth_resp.status_code == 302
+    code = parse_qs(urlparse(auth_resp.headers["location"]).query)["code"][0]
+
+    tok = await client.post(
+        "/oauth/token",
+        data={
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": "https://chatgpt.com/connector/oauth/cb",
+            "client_id": "persisted-chatgpt-client",
+            "code_verifier": code_verifier,
+        },
+    )
+    assert tok.status_code == 200
+    access_token = tok.json()["access_token"]
+
+    # Simulate service restart by constructing a fresh AuthManager from disk
+    reloaded = AuthManager(test_settings)
+    assert "persisted-chatgpt-client" in reloaded.clients
+    assert reloaded.verify_bearer_token(access_token) is True

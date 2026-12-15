@@ -1,0 +1,35 @@
+{% from 'macros.html' import duration, stamp, state, heading, fix %}
+{% set t=x.task %}{% set sender=names.get(t.from_agent,t.from_agent) %}{% set target=names.get(t.to_agent,t.to_agent) %}
+<article id="exchange" data-active="{{ 'yes' if x.active }}">
+<a class="back" href="#x">← All exchanges</a>
+<header>
+<p class="route">{{ sender }} → {{ target }}</p>
+<h2 tabindex="-1">{{ heading(t, x.follow_up) }}</h2>
+<p class="meta">{{ state(x.state, states) }} {{ duration(x.total) }} · {{ stamp(t.created_at) }}</p>
+</header>
+{% if x.problem %}<section class="problem"><h3>{{ problems[x.problem].title }}</h3>{{ fix(problems[x.problem]) }}
+<a href="#setup/{{ t.to_agent if t.to_agent in ['dots','muse'] else 'openmausbot' }}">Open the setup steps</a></section>
+{% elif x.state=='stopped' %}<p class="note">{{ states['stopped'][1] }}</p>{% endif %}
+
+<section class="talk">
+<div class="message from"><b>{{ sender }}</b><pre>{{ t.instructions }}</pre></div>
+{% if consulted %}<p class="note">{{ target }} asked {{ consulted|map(attribute='name')|join(', ') }}. The result arrives as a new exchange.</p>{% endif %}
+{% if t.result %}<div class="message to"><b>{{ target }}</b><pre>{{ t.result }}</pre></div>
+{% elif x.active %}<div class="message to waiting"><b>{{ target }}</b><p>{{ states[x.state][1] }}</p></div>{% endif %}
+</section>
+
+<section class="timing" aria-label="Timing"><h3>Where the time went</h3>
+<div class="bar" aria-hidden="true">{% for key,label,s in x.phases if s > 0 %}<i class="{{ key }}" style="flex-grow:{{ '%.3f'|format(s) }}" title="{{ label }}: {{ duration(s) }}"></i>{% endfor %}</div>
+<ul>{% for key,label,s in x.phases %}<li><i class="{{ key }}"></i>{{ label }} <b>{{ duration(s) }}</b></li>{% endfor %}</ul>
+</section>
+
+<details id="tech"><summary>Technical details</summary>
+<dl><dt>Task ID</dt><dd><code>{{ t.id }}</code></dd>
+<dt>Status</dt><dd><code>{{ t.status }}</code></dd>
+<dt>Agents</dt><dd><code>{{ t.from_agent }} → {{ t.to_agent }}</code></dd>
+<dt>Origin</dt><dd>{{ 'MCP or REST call' if t.notify_origin else 'OpenMausBot chat (ACP)' }}</dd>
+{% if t.error_message %}<dt>Error</dt><dd><code>{{ t.error_message }}</code></dd>{% endif %}</dl>
+<h3>Events</h3>
+<ol class="events">{% for e in x.events %}<li><span>+{{ '%.1f'|format(x.offset(e)) }} s</span><code>{{ e.event_type }}</code><pre>{{ e.payload_json|tojson }}</pre></li>{% else %}<li>No events recorded.</li>{% endfor %}</ol>
+</details>
+</article>

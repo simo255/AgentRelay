@@ -1,0 +1,149 @@
+"""REST endpoints for tasks and hub status."""
+
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, Field
+
+from agentRelay.auth import AuthenticatedPrincipal, require_api_auth, require_api_principal
+from agentRelay.core.router import AgentRouter
+from agentRelay.core.schemas import DispatchResult, HubStatusRead, TaskCreate, TaskRead, TaskSubmit
+
+router = APIRouter(prefix="/api", tags=["tasks"], dependencies=[Depends(require_api_auth)])
+
+
+def _get_router(request: Request) -> AgentRouter:
+    return request.app.state.router
+
+
+@router.get("/status", response_model=HubStatusRead)
+async def get_status(agent_router: AgentRouter = Depends(_get_router)) -> HubStatusRead:
+    return await agent_router.get_hub_status()
+
+
+@router.get("/tasks", response_model=list[TaskRead])
+async def list_tasks(
+    agent_id: str | None = None,
+    status: str | None = None,
+    limit: int = 50,
+    agent_router: AgentRouter = Depends(_get_router),
+) -> list[TaskRead]:
+    return await agent_router.repository.list_tasks(
+        agent_id=agent_id, status=status, limit=limit
+    )
+
+
+@router.get("/tasks/{task_id}", response_model=TaskRead)
+async def get_task(
+    task_id: str,
+    agent_router: AgentRouter = Depends(_get_router),
+) -> TaskRead:
+    task = await agent_router.repository.get_task(task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+    return task
+
+
+@router.post("/tasks", status_code=201)
+async def create_task(
+    payload: TaskCreate,
+    principal: AuthenticatedPrincipal = Depends(require_api_principal),
+    agent_router: AgentRouter = Depends(_get_router),
+) -> dict[str, Any]:
+    try:
+        task, dispatch_result = await agent_router.assign_task(
+            from_agent=payload.from_agent,
+            to_agent=payload.to_agent,
+            title=payload.title,
+            instructions=payload.instructions,
+            parent_task_id=payload.parent_task_id,
+            wake_target=payload.wake_target,
+            notify_origin=payload.notify_origin,
+            caller_principal=principal,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "task": task.model_dump(mode="json"),
+        "dispatch": dispatch_result.model_dump(mode="json") if dispatch_result else None,
+    }
+
+
+@router.post("/tasks/{task_id}/dispatch", response_model=DispatchResult)
+async def dispatch_task(
+    task_id: str,
+    agent_router: AgentRouter = Depends(_get_router),
+) -> DispatchResult:
+    task = await agent_router.repository.get_task(task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+    return await agent_router.dispatch(task)
+
+
+class SteeringInput(BaseModel):
+    text: str = Field(min_length=1, max_length=32000)
+
+
+@router.post("/tasks/{task_id}/steer")
+async def steer_task(
+    task_id: str, payload: SteeringInput,
+    principal: AuthenticatedPrincipal = Depends(require_api_principal),
+    agent_router: AgentRouter = Depends(_get_router),
+) -> dict[str, bool]:
+    if not principal.is_admin and principal.agent_id != "mausbot":
+        raise HTTPException(status_code=403, detail="MausBot only")
+    if not payload.text.strip() or not await agent_router.steer_task(task_id, payload.text):
+        raise HTTPException(status_code=409, detail="No active MausBot to Dots turn")
+    return {"accepted": True}
+
+
+@router.post("/tasks/{task_id}/submit", response_model=TaskRead)
+async def submit_task(
+    task_id: str,
+    payload: TaskSubmit,
+    principal: AuthenticatedPrincipal = Depends(require_api_principal),
+    agent_router: AgentRouter = Depends(_get_router),
+) -> TaskRead:
+    try:
+        return await agent_router.submit_task(
+            task_id=task_id,
+            agent_id=payload.agent_id,
+            result=payload.result,
+            status=payload.status,
+            error_message=payload.error_message,
+            caller_principal=principal,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/tasks/{task_id}/wait", response_model=TaskRead)
+async def wait_for_task(
+    task_id: str,
+    timeout: float = Query(default=60.0, ge=0.1, le=300.0),
+    agent_router: AgentRouter = Depends(_get_router),
+) -> TaskRead:
+    """Block until the task completes/fails or the timeout expires."""
+    try:
+        task = await agent_router.wait_for_task(task_id=task_id, timeout_sec=timeout)
+    except TimeoutError as exc:
+        raise HTTPException(status_code=408, detail=str(exc)) from exc
+    if task is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+    return task
+
+
+@router.post("/tasks/{task_id}/cancel", response_model=TaskRead)
+async def cancel_task(
+    task_id: str,
+    agent_router: AgentRouter = Depends(_get_router),
+) -> TaskRead:
+    """Cancel a pending/dispatched task."""
+    task = await agent_router.cancel_task(task_id=task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+    return task

@@ -1,0 +1,166 @@
+"""Turn tasks and events into exchanges, agent states and explained problems."""
+
+from __future__ import annotations
+
+import time
+from datetime import UTC, datetime
+from statistics import median
+from typing import Any
+
+from agentRelay.ui.problems import PROBLEMS, STATES
+
+SLOW_SEC = 120
+WATCH_SEC = 120
+EXPIRY_WARNING_SEC = 3 * 86400
+FOLLOW_UPS = ("report on assignment", "downstream room requests have settled")
+# The ACP gateway cancels the task when its own deadline passes.
+DEADLINES = {"dots": 900, "muse": 900, "duet": 180, "gemini": 180}
+
+
+def utc(value: datetime) -> datetime:
+    return value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+def failure(task: Any, total: float) -> str | None:
+    reason = (task.error_message or "").lower()
+    if "timeout" in reason or "timed out" in reason:
+        return "timeout"
+    if "cancel" in reason:
+        return "timeout" if total >= DEADLINES.get(task.to_agent, 900) - 2 else None
+    if any(word in reason for word in ("401", "403", "unauthorized", "forbidden")):
+        return "auth"
+    return "failed"
+
+
+def task_events(task_id: str, events: list) -> list:
+    """Events of one task, oldest first."""
+    return sorted(
+        (e for e in events
+         if e.payload_json.get("task_id") == task_id or task_id in e.payload_json.get("ids", [])),
+        key=lambda e: e.id,
+    )
+
+
+def exchange(task: Any, events: list, now: datetime) -> dict[str, Any]:
+    start = utc(task.created_at)
+    active = task.status not in {"completed", "failed"}
+    end = now if active else utc(task.updated_at)
+    total = max(0.0, (end - start).total_seconds())
+    push = next((e for e in reversed(events) if e.event_type == "agent_woken"), None)
+    listed = next((e for e in events if e.event_type == "mcp_listed"), None)
+    delivered = push if push and push.payload_json.get("delivered") else None
+
+    problem = None
+    if task.status == "completed":
+        state = "answered"
+    elif not active:
+        problem = failure(task, total)
+        state = "problem" if problem else "stopped"
+    else:
+        state = "read" if listed or task.status == "in_progress" else (
+            "sent" if task.status == "dispatched" else "queued")
+        if push and not delivered and not listed:
+            problem = "delivery"
+        elif total >= SLOW_SEC:
+            problem = ("mausbot_reply" if task.to_agent == "mausbot"
+                       else "no_reply" if state == "read" else "not_read")
+
+    # Phases are measured between recorded events only. Unknown moments are never guessed.
+    def offset(event) -> float | None:
+        return max(0.0, (utc(event.created_at) - start).total_seconds()) if event else None
+
+    read_at = offset(listed)
+    if read_at is not None:
+        phases = [("wake", "Until opened", min(read_at, total)),
+                  ("work", "Until the reply" if not active else "Working",
+                   max(0.0, total - read_at))]
+    else:
+        phases = [("wait", "Until the reply" if not active else "Waiting", total)]
+
+    return {
+        "task": task, "active": active, "state": state, "problem": problem, "total": total,
+        "phases": phases, "follow_up": any(x in task.instructions for x in FOLLOW_UPS),
+        "events": events, "offset": offset,
+    }
+
+
+def agent_issue(agent_id: str, state: Any, has_traffic: bool) -> str | None:
+    """Return the first connection problem of an agent, most blocking first."""
+    expiry = [t.expires_at for t in state.auth_manager.access_tokens.values()
+              if t.agent_id == agent_id]
+    if expiry and max(expiry) <= time.time():
+        return "login_expired"
+    if agent_id == "dots":
+        bridge = state.bridges["dots"]
+        manager = bridge.event_manager
+        subs = [s for s in manager.subscriptions.values()
+                if s.to_agent in {"dots", "*"} and s.event_name == "task.assigned"]
+        if not bridge.mcp_events_enabled:
+            return "notifications_off"
+        if not manager.event_webhook_url:
+            if not subs:
+                return "no_subscription"
+            if not any(_current(s.refresh_before) for s in subs):
+                return "subscription_expired"
+    if agent_id == "muse" and (state.settings.muse_bot_id or has_traffic):
+        if time.monotonic() - getattr(state, "muse_polled_at", state.started_at) > WATCH_SEC:
+            return "watch_stopped"
+    if expiry and max(expiry) - time.time() < EXPIRY_WARNING_SEC:
+        return "login_expiring"
+    return None
+
+
+def _current(value: str) -> bool:
+    try:
+        return utc(datetime.fromisoformat(value)) > datetime.now(UTC)
+    except (TypeError, ValueError):
+        return False
+
+
+async def overview(state: Any) -> dict[str, Any]:
+    repo = state.repository
+    agents = (await state.router.get_hub_status()).agents
+    tasks = await repo.list_tasks(limit=100)
+    events = await repo.list_events(limit=1000)
+    by_task: dict[str, list] = {}
+    for event in reversed(events):
+        data = event.payload_json
+        for key in {data.get("task_id"), *data.get("ids", [])} - {None}:
+            by_task.setdefault(key, []).append(event)
+    now = datetime.now(UTC)
+    rows = [exchange(t, by_task.get(t.id, []), now) for t in tasks]
+    traffic = {key for t in tasks for key in (t.from_agent, t.to_agent)}
+
+    cards = []
+    for agent in agents:
+        bridge = state.bridges.get(agent.id)
+        manager = getattr(bridge, "event_manager", None)
+        configured = any(getattr(bridge, key, None) for key in ("webhook_url", "mcp_url")) or bool(
+            manager and (manager.event_webhook_url or manager.subscriptions))
+        seen = agent.id in traffic or agent.last_seen_at or agent.pending_tasks or configured
+        issue = agent_issue(agent.id, state, agent.id in traffic) if seen else None
+        cards.append({"agent": agent, "issue": issue, "seen": bool(seen)})
+    cards.sort(key=lambda c: not c["seen"])
+
+    times = [r["total"] for r in rows if r["state"] == "answered"][:20]
+    return {
+        "rows": rows, "cards": cards, "names": {a.id: a.display_name for a in agents},
+        "problems": PROBLEMS, "states": STATES,
+        "active": sum(r["active"] for r in rows),
+        "broken": sum(bool(r["problem"]) for r in rows),
+        "median": median(times) if times else None, "sample": len(times),
+    }
+
+
+async def detail(state: Any, task: Any) -> dict[str, Any]:
+    agents = (await state.router.get_hub_status()).agents
+    events = task_events(task.id, await state.repository.events_for_window(task))
+    consulted = {}
+    for event in events:
+        if event.event_type == "bots_asked":
+            for bot in event.payload_json.get("bots", []):
+                consulted[bot.get("assignment_id") or bot.get("name")] = bot
+    return {
+        "x": exchange(task, events, datetime.now(UTC)), "consulted": list(consulted.values()),
+        "names": {a.id: a.display_name for a in agents}, "problems": PROBLEMS, "states": STATES,
+    }

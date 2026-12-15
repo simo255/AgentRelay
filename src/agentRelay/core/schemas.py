@@ -1,0 +1,122 @@
+"""Pydantic v2 schemas for AgentRelay."""
+
+from datetime import datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+AgentId = Literal["mausbot", "dots", "duet", "gemini", "muse"]
+ConnectionMode = Literal["mcp_push", "mcp_pull", "local_hub"]
+AgentStatus = Literal["online", "idle", "offline"]
+TaskStatus = Literal["queued", "dispatched", "in_progress", "completed", "failed"]
+EventType = Literal[
+    "task_created",
+    "agent_woken",
+    "task_completed",
+    "sync_error",
+]
+
+
+class AgentRead(BaseModel):
+    """Public representation of a registered agent."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    display_name: str
+    connection_mode: str
+    status: str
+    last_seen_at: datetime | None = None
+    metadata_json: dict[str, Any] = Field(default_factory=dict)
+
+
+class TaskCreate(BaseModel):
+    """Payload to assign a new inter-agent task."""
+
+    from_agent: str
+    to_agent: str
+    title: str = Field(..., min_length=1, max_length=255)
+    instructions: str = Field(..., min_length=1)
+    parent_task_id: str | None = None
+    wake_target: bool = True
+    notify_origin: bool = True
+
+
+class TaskRead(BaseModel):
+    """Public representation of a task."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    parent_task_id: str | None = None
+    from_agent: str
+    to_agent: str
+    title: str
+    instructions: str
+    notify_origin: bool = True
+    status: str
+    result: str | None = None
+    error_message: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
+class TaskSubmit(BaseModel):
+    """Payload to complete or fail a task."""
+
+    agent_id: str
+    result: str
+    status: Literal["completed", "failed"] = "completed"
+    error_message: str | None = None
+
+
+class DispatchResult(BaseModel):
+    """Result returned by an agent bridge when waking/dispatching a task."""
+
+    task_id: str
+    agent_id: str
+    delivered: bool
+    status: str
+    delivery_method: str
+    detail: str | None = None
+
+
+class EventLogRead(BaseModel):
+    """Public representation of an event log entry."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    event_type: str
+    source_agent: str
+    target_agent: str | None = None
+    payload_json: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime
+
+
+class AgentSummary(BaseModel):
+    """Agent status plus pending task count."""
+
+    id: str
+    display_name: str
+    connection_mode: str
+    status: str
+    last_seen_at: datetime | None = None
+    pending_tasks: int = 0
+
+
+class HubStatusRead(BaseModel):
+    """Overall status of the AgentRelay."""
+
+    agents: list[AgentSummary]
+    total_pending_tasks: int
+
+
+class BusEvent(BaseModel):
+    """In-memory pub/sub event emitted across the hub."""
+
+    event_type: EventType
+    source_agent: str
+    target_agent: str | None = None
+    payload: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime

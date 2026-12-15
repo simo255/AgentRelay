@@ -1,0 +1,425 @@
+"""MCP Events manager for real-time agent wakeups (OpenAI Dots MCP Events 2.0)."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import hmac
+import ipaddress
+import json
+import logging
+import secrets
+import socket
+import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+from uuid import uuid4
+
+import httpx
+
+logger = logging.getLogger(__name__)
+
+AGENT_EVENT_ALIASES = {
+    "chatgpt": "dots",
+    "openai": "dots",
+    "gpt": "dots",
+    "dots": "dots",
+    "claude": "duet",
+    "anthropic": "duet",
+    "duet": "duet",
+    "gemini": "gemini",
+    "google": "gemini",
+    "muse": "muse",
+    "meta": "muse",
+    "mausbot": "mausbot",
+    "openmausbot": "mausbot",
+}
+
+
+def sign_standard_webhook(
+    secret: str, webhook_id: str, timestamp: str, raw_body: str
+) -> str:
+    """Compute Standard Webhooks v1,<base64(HMAC-SHA256)> signature."""
+    raw_secret = secret[6:] if secret.startswith("whsec_") else secret
+    try:
+        key_bytes = base64.b64decode(raw_secret)
+    except Exception:
+        key_bytes = raw_secret.encode("utf-8")
+    signed_content = f"{webhook_id}.{timestamp}.{raw_body}".encode()
+    digest = hmac.new(key_bytes, signed_content, hashlib.sha256).digest()
+    return f"v1,{base64.b64encode(digest).decode('ascii')}"
+
+
+def _is_disallowed_ip(ip_str: str) -> bool:
+    addr = ipaddress.ip_address(ip_str)
+    return (
+        addr.is_private
+        or addr.is_loopback
+        or addr.is_link_local
+        or addr.is_multicast
+        or addr.is_reserved
+        or addr.is_unspecified
+    )
+
+
+def validate_webhook_url(url: str) -> None:
+    """Reject non-HTTPS, local, private, link-local, or metadata webhook URLs (SSRF guard)."""
+    parsed = urlparse(url)
+    if parsed.scheme.lower() != "https":
+        raise ValueError("Invalid delivery.url: must use https://")
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        raise ValueError("Invalid delivery.url: missing host")
+    if host in {"localhost", "localhost.localdomain"} or host.endswith(
+        (".local", ".internal", ".localhost")
+    ):
+        raise ValueError("Invalid delivery.url: internal hostnames are forbidden")
+
+    try:
+        if _is_disallowed_ip(host):
+            raise ValueError("Invalid delivery.url: private or loopback IP is forbidden")
+        return
+    except ValueError as exc:
+        if "forbidden" in str(exc):
+            raise
+
+    port = parsed.port or 443
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise ValueError(f"Invalid delivery.url: DNS resolution failed ({exc})") from exc
+
+    if not infos:
+        raise ValueError("Invalid delivery.url: host did not resolve")
+    for info in infos:
+        sockaddr = info[4]
+        ip_str = str(sockaddr[0]).split("%", maxsplit=1)[0]
+        if _is_disallowed_ip(ip_str):
+            raise ValueError("Invalid delivery.url: resolves to forbidden internal IP")
+
+
+@dataclass
+class MCPEventSubscription:
+    """Persisted webhook subscription registered via events/subscribe."""
+
+    subscription_id: str
+    event_name: str
+    to_agent: str
+    url: str
+    secret: str
+    refresh_before: str
+
+
+class MCPEventManager:
+    """Tracks live MCP Event subscribers, persisted webhooks, and outbound pushes."""
+
+    def __init__(
+        self,
+        event_webhook_url: str = "",
+        subscriptions_path: str = "",
+    ) -> None:
+        self.event_webhook_url = event_webhook_url
+        self._subscriptions_path = Path(subscriptions_path) if subscriptions_path else None
+        self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
+        self.subscriptions: dict[str, MCPEventSubscription] = {}
+        self.emitted_events: list[dict[str, Any]] = []
+        self._load_subscriptions()
+
+    def _load_subscriptions(self) -> None:
+        if not self._subscriptions_path or not self._subscriptions_path.exists():
+            return
+        try:
+            data = json.loads(self._subscriptions_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            logger.warning("Failed to load MCP subscriptions: %s", exc)
+            return
+        for item in data.get("subscriptions", []):
+            sub_id = str(item.get("subscription_id", ""))
+            if sub_id:
+                self.subscriptions[sub_id] = MCPEventSubscription(
+                    subscription_id=sub_id,
+                    event_name=str(item.get("event_name", "task.assigned")),
+                    to_agent=str(item.get("to_agent", "dots")),
+                    url=str(item.get("url", "")),
+                    secret=str(item.get("secret", "")),
+                    refresh_before=str(item.get("refresh_before", "")),
+                )
+
+    def _save_subscriptions(self) -> None:
+        if not self._subscriptions_path:
+            return
+        payload = {
+            "subscriptions": [
+                {
+                    "subscription_id": s.subscription_id,
+                    "event_name": s.event_name,
+                    "to_agent": s.to_agent,
+                    "url": s.url,
+                    "secret": s.secret,
+                    "refresh_before": s.refresh_before,
+                }
+                for s in self.subscriptions.values()
+            ]
+        }
+        try:
+            self._subscriptions_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._subscriptions_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+            tmp.replace(self._subscriptions_path)
+        except Exception as exc:
+            logger.warning("Failed to save MCP subscriptions: %s", exc)
+
+    @property
+    def has_active_session(self) -> bool:
+        """Return True if a live subscriber, static webhook, or MCP subscription exists."""
+        return bool(self._subscribers or self.event_webhook_url or self.subscriptions)
+
+    @staticmethod
+    def list_event_definitions() -> list[dict[str, Any]]:
+        """Return MCP Events definitions advertised by events/list."""
+        return [
+            {
+                "name": "task.assigned",
+                "description": (
+                    "Triggered immediately when a new task or message is assigned to an agent "
+                    "(default target: 'dots')."
+                ),
+                "delivery": ["webhook"],
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "to_agent": {
+                            "type": "string",
+                            "description": (
+                                "Target agent ID to monitor "
+                                "('dots', 'duet', 'gemini', 'muse', 'mausbot')."
+                            ),
+                            "default": "dots",
+                        }
+                    },
+                },
+                "payloadSchema": {
+                    "type": "object",
+                    "properties": {
+                        "task_id": {"type": "string"},
+                        "from_agent": {"type": "string"},
+                        "to_agent": {"type": "string"},
+                        "title": {"type": "string"},
+                        "instructions": {"type": "string"},
+                    },
+                    "required": ["task_id", "to_agent", "title", "instructions"],
+                },
+            }
+        ]
+
+    async def subscribe_webhook(
+        self,
+        event_name: str,
+        arguments: dict[str, Any] | None,
+        url: str,
+        secret: str,
+    ) -> MCPEventSubscription:
+        """Verify callback URL with a signed challenge and persist subscription."""
+        if event_name != "task.assigned":
+            raise ValueError(f"Unsupported event '{event_name}'. Supported: ['task.assigned']")
+        validate_webhook_url(url)
+        if not secret:
+            raise ValueError("delivery.secret is required")
+
+        raw_agent = str((arguments or {}).get("to_agent", "dots")).strip().lower()
+        to_agent = AGENT_EVENT_ALIASES.get(raw_agent, raw_agent) or "dots"
+
+        subscription_id = f"sub_{secrets.token_hex(12)}"
+        challenge = secrets.token_urlsafe(24)
+        verify_body = json.dumps({"type": "verification", "challenge": challenge})
+        webhook_id = f"msg_verify_{secrets.token_hex(8)}"
+        ts = str(int(time.time()))
+        sig = sign_standard_webhook(secret, webhook_id, ts, verify_body)
+
+        headers = {
+            "Content-Type": "application/json",
+            "webhook-id": webhook_id,
+            "webhook-timestamp": ts,
+            "webhook-signature": sig,
+            "X-MCP-Subscription-Id": subscription_id,
+        }
+
+        async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
+            resp = await client.post(url, content=verify_body, headers=headers)
+            if resp.status_code >= 400:
+                raise ValueError(
+                    f"Callback verification failed with HTTP {resp.status_code}"
+                )
+            try:
+                resp_json = resp.json()
+            except Exception:
+                resp_json = {}
+            if isinstance(resp_json, dict) and "challenge" in resp_json:
+                if not secrets.compare_digest(str(resp_json["challenge"]), challenge):
+                    raise ValueError("Callback verification challenge mismatch")
+
+        refresh_before = (
+            (datetime.now(UTC) + timedelta(days=30))
+            .replace(microsecond=0)
+            .isoformat()
+            .replace("+00:00", "Z")
+        )
+        sub = MCPEventSubscription(
+            subscription_id=subscription_id,
+            event_name=event_name,
+            to_agent=to_agent,
+            url=url,
+            secret=secret,
+            refresh_before=refresh_before,
+        )
+        self.subscriptions[subscription_id] = sub
+        self._save_subscriptions()
+        return sub
+
+    def unsubscribe_webhook(self, subscription_id: str) -> bool:
+        """Remove an existing webhook subscription."""
+        removed = self.subscriptions.pop(subscription_id, None) is not None
+        if removed:
+            self._save_subscriptions()
+        return removed
+
+    @asynccontextmanager
+    async def subscribe(self, maxsize: int = 50) -> AsyncIterator[asyncio.Queue[dict[str, Any]]]:
+        """Register an active in-memory MCP Event stream subscriber."""
+        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=maxsize)
+        self._subscribers.add(queue)
+        try:
+            yield queue
+        finally:
+            self._subscribers.discard(queue)
+
+    async def emit_task_event(
+        self,
+        agent_id: str,
+        task_id: str,
+        title: str,
+        instructions: str,
+        from_agent: str = "hub",
+    ) -> bool:
+        """Emit a task wake-up event to active subscribers, static webhook, or MCP subscriptions.
+
+        Returns True if delivered to at least one active target.
+        """
+        payload: dict[str, Any] = {
+            "event": "task.assigned",
+            "agent_id": agent_id,
+            "task_id": task_id,
+            "title": title,
+            "instructions": instructions,
+        }
+        delivered = False
+
+        for queue in list(self._subscribers):
+            if queue.full():
+                try:
+                    queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+            queue.put_nowait(payload)
+            delivered = True
+
+        if self.event_webhook_url:
+            try:
+                async with httpx.AsyncClient(timeout=10.0) as client:
+                    resp = await client.post(self.event_webhook_url, json=payload)
+                    if resp.is_success:
+                        delivered = True
+                    else:
+                        logger.warning(
+                            "MCP Event webhook returned %s: %s",
+                            resp.status_code,
+                            resp.text,
+                        )
+            except httpx.HTTPError as exc:
+                logger.warning("Failed to push MCP Event to webhook: %s", exc)
+
+        matching = [
+            sub
+            for sub in list(self.subscriptions.values())
+            if sub.event_name == "task.assigned" and sub.to_agent in {agent_id, "*"}
+        ]
+        if matching:
+            event_id = f"evt_{uuid4().hex}"
+            now_iso = (
+                datetime.now(UTC)
+                .replace(microsecond=0)
+                .isoformat()
+                .replace("+00:00", "Z")
+            )
+            webhook_instructions = (
+                instructions[:4000] + "\n...[truncated, call task_list for full text]"
+                if len(instructions) > 4000
+                else instructions
+            )
+            event_body = json.dumps(
+                {
+                    "eventId": event_id,
+                    "name": "task.assigned",
+                    "timestamp": now_iso,
+                    "data": {
+                        "task_id": task_id,
+                        "from_agent": from_agent,
+                        "to_agent": agent_id,
+                        "title": title,
+                        "instructions": webhook_instructions,
+                    },
+                    "cursor": None,
+                }
+            )
+            pruned = False
+            async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
+                for sub in matching:
+                    ts = str(int(time.time()))
+                    sig = sign_standard_webhook(sub.secret, event_id, ts, event_body)
+                    headers = {
+                        "Content-Type": "application/json",
+                        "webhook-id": event_id,
+                        "webhook-timestamp": ts,
+                        "webhook-signature": sig,
+                        "X-MCP-Subscription-Id": sub.subscription_id,
+                    }
+                    try:
+                        resp = await client.post(
+                            sub.url, content=event_body, headers=headers
+                        )
+                        if resp.is_success:
+                            delivered = True
+                        elif resp.status_code in {404, 410}:
+                            logger.warning(
+                                "Pruning stale MCP subscription %s (HTTP %s)",
+                                sub.subscription_id,
+                                resp.status_code,
+                            )
+                            self.subscriptions.pop(sub.subscription_id, None)
+                            pruned = True
+                        else:
+                            logger.warning(
+                                "MCP subscription %s returned %s: %s",
+                                sub.subscription_id,
+                                resp.status_code,
+                                resp.text,
+                            )
+                    except httpx.HTTPError as exc:
+                        logger.warning(
+                            "Failed to deliver MCP event to %s: %s",
+                            sub.subscription_id,
+                            exc,
+                        )
+            if pruned:
+                self._save_subscriptions()
+
+        if delivered:
+            self.emitted_events.append(payload)
+
+        return delivered

@@ -1,0 +1,174 @@
+"""Main FastAPI application wiring DB, EventBus, Bridges, MCP Server, API, and UI."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import Depends, FastAPI
+from fastapi.responses import RedirectResponse
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from agentRelay.acp.roster import RosterBroker
+from agentRelay.api.routes_tasks import router as tasks_router
+from agentRelay.api.routes_wake import router as wake_router
+from agentRelay.auth import (
+    AuthManager,
+    MCPAuthMiddleware,
+    create_oauth_router,
+    require_ui_auth,
+)
+from agentRelay.bridges.dots_bridge import DotsBridge
+from agentRelay.bridges.inbox_bridge import InboxBridge
+from agentRelay.bridges.mausbot_bridge import MausBotBridge
+from agentRelay.config import Settings, get_settings
+from agentRelay.core.event_bus import EventBus
+from agentRelay.core.router import AgentRouter
+from agentRelay.db.database import create_engine_and_sessionmaker, init_db
+from agentRelay.db.repository import AgentRelayRepository
+from agentRelay.mcp_server.events import MCPEventManager
+from agentRelay.mcp_server.server import (
+    MCPEventsMiddleware,
+    build_streamable_http_app,
+    create_mcp_server,
+)
+from agentRelay.ui.routes_ui import router as ui_router
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    """Build and configure the AgentRelay FastAPI application."""
+    cfg = settings or get_settings()
+    engine, session_factory = create_engine_and_sessionmaker(cfg.database_url)
+    repository = AgentRelayRepository(session_factory)
+    event_bus = EventBus()
+    auth_manager = AuthManager(cfg)
+    mcp_event_manager = MCPEventManager(
+        event_webhook_url=cfg.dots_event_webhook_url,
+        subscriptions_path=cfg.mcp_subscriptions_path,
+    )
+
+    bridges = {
+        "dots": DotsBridge(
+            event_manager=mcp_event_manager,
+            mcp_events_enabled=cfg.dots_mcp_events_enabled,
+        ),
+        "duet": InboxBridge("duet"),
+        "gemini": InboxBridge("gemini"),
+        "muse": InboxBridge("muse"),
+        "mausbot": MausBotBridge(
+            webhook_url=cfg.mausbot_webhook_url,
+            webhook_secret=cfg.mausbot_webhook_secret,
+            mcp_url=cfg.mausbot_mcp_url,
+            timeout_sec=cfg.mausbot_timeout_sec,
+        ),
+    }
+
+    agent_router = AgentRouter(
+        repository=repository,
+        event_bus=event_bus,
+        bridges=bridges,
+    )
+    roster = RosterBroker(
+        agent_router, {"dots": cfg.zoudot_bot_id, "muse": cfg.muse_bot_id}
+    )
+    bridges["dots"].live_scope = roster.live_scope
+    mcp_bundle = create_mcp_server(agent_router, roster)
+    mcp_asgi_app = build_streamable_http_app(mcp_bundle.server)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        await init_db(engine, session_factory)
+        async with mcp_bundle.server.session_manager.run(), roster.listen(cfg.zoudot_socket):
+            try:
+                yield
+            finally:
+                await engine.dispose()
+
+    app = FastAPI(
+        title="AgentRelay",
+        version="0.1.0",
+        description="Open-source multi-agent MCP gateway for OpenMausBot.",
+        docs_url="/docs" if cfg.docs_enabled else None,
+        redoc_url="/redoc" if cfg.docs_enabled else None,
+        openapi_url="/openapi.json" if cfg.docs_enabled else None,
+        lifespan=lifespan,
+    )
+
+    app.state.settings = cfg
+    app.state.started_at = time.monotonic()
+    app.state.engine = engine
+    app.state.session_factory = session_factory
+    app.state.repository = repository
+    app.state.event_bus = event_bus
+    app.state.auth_manager = auth_manager
+    app.state.mcp_event_manager = mcp_event_manager
+    app.state.bridges = bridges
+    app.state.router = agent_router
+    app.state.mcp_bundle = mcp_bundle
+
+    @app.get("/", include_in_schema=False, dependencies=[Depends(require_ui_auth)])
+    async def root_redirect() -> RedirectResponse:
+        return RedirectResponse(url="/ui")
+
+    @app.get("/health")
+    async def health() -> dict[str, str]:
+        return {"status": "ok", "service": "agentRelay"}
+
+    app.include_router(create_oauth_router(auth_manager))
+    app.include_router(tasks_router)
+    app.include_router(wake_router)
+    app.include_router(ui_router)
+
+    # Mount MCP Streamable HTTP server protected by Bearer / OAuth 2.1 middleware + MCP Events
+    app.mount(
+        "/mcp",
+        MCPAuthMiddleware(MCPEventsMiddleware(mcp_asgi_app, mcp_event_manager), auth_manager),
+    )
+
+    class MCPPathNormalizeMiddleware:
+        """Rewrite /mcp -> /mcp/ before Starlette routing to avoid 307 redirects."""
+
+        def __init__(self, inner: ASGIApp) -> None:
+            self.inner = inner
+
+        async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+            if scope["type"] == "http" and scope.get("path") == "/mcp":
+                scope = dict(scope)
+                scope["path"] = "/mcp/"
+                scope["raw_path"] = b"/mcp/"
+            await self.inner(scope, receive, send)
+
+    class SecurityHeadersMiddleware:
+        """Attach baseline HTTP security headers to all responses."""
+
+        def __init__(self, inner: ASGIApp) -> None:
+            self.inner = inner
+
+        async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+            if scope["type"] != "http":
+                await self.inner(scope, receive, send)
+                return
+
+            async def send_with_headers(message: Message) -> None:
+                if message["type"] == "http.response.start":
+                    hdrs = list(message.get("headers", []))
+                    hdrs.extend(
+                        [
+                            (b"x-content-type-options", b"nosniff"),
+                            (b"x-frame-options", b"DENY"),
+                            (b"referrer-policy", b"no-referrer"),
+                        ]
+                    )
+                    message = {**message, "headers": hdrs}
+                await send(message)
+
+            await self.inner(scope, receive, send_with_headers)
+
+    app.add_middleware(SecurityHeadersMiddleware)
+    app.add_middleware(MCPPathNormalizeMiddleware)
+
+    return app
+
+
+app = create_app()

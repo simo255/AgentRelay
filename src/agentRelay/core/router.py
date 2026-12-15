@@ -1,0 +1,377 @@
+"""Central orchestrator routing tasks across agent bridges."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from typing import TYPE_CHECKING, Any
+
+from agentRelay.core.event_bus import EventBus
+from agentRelay.core.schemas import (
+    AgentSummary,
+    BusEvent,
+    DispatchResult,
+    HubStatusRead,
+    TaskRead,
+)
+from agentRelay.db.models import utc_now
+from agentRelay.db.repository import AgentRelayRepository
+
+if TYPE_CHECKING:
+    from agentRelay.auth import AuthenticatedPrincipal
+    from agentRelay.bridges.base import BaseAgentBridge
+
+logger = logging.getLogger(__name__)
+
+VALID_AGENT_IDS = {"mausbot", "dots", "duet", "gemini", "muse"}
+
+AGENT_ALIASES: dict[str, str] = {
+    "mausbot": "mausbot",
+    "openmausbot": "mausbot",
+    "open-mausbot": "mausbot",
+    "maus": "mausbot",
+    "dots": "dots",
+    "chatgpt": "dots",
+    "openai": "dots",
+    "openai_dots": "dots",
+    "openai-dots": "dots",
+    "gpt": "dots",
+    "duet": "duet",
+    "claude": "duet",
+    "anthropic": "duet",
+    "claude_duet": "duet",
+    "claude-duet": "duet",
+    "gemini": "gemini",
+    "google": "gemini",
+    "gemini_agent": "gemini",
+    "gemini-agent": "gemini",
+    "muse": "muse",
+    "meta": "muse",
+    "meta_muse": "muse",
+    "meta-muse": "muse",
+}
+
+
+class TaskRevised(ValueError):
+    def __init__(self, task: TaskRead):
+        super().__init__("User updated this task. Read it again before submitting.")
+        self.task = task
+
+
+class AgentRouter:
+    """Decoupled orchestrator coordinating tasks and bridges."""
+
+    def __init__(
+        self,
+        repository: AgentRelayRepository,
+        event_bus: EventBus,
+        bridges: dict[str, BaseAgentBridge] | None = None,
+    ) -> None:
+        self.repository = repository
+        self.event_bus = event_bus
+        self.bridges: dict[str, BaseAgentBridge] = bridges or {}
+        self._task_locks: dict[str, asyncio.Lock] = {}
+
+    def _get_task_lock(self, task_id: str) -> asyncio.Lock:
+        lock = self._task_locks.get(task_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._task_locks[task_id] = lock
+        return lock
+
+    @staticmethod
+    def _enforce_caller_identity(
+        agent_id: str, caller_principal: AuthenticatedPrincipal | None
+    ) -> None:
+        if caller_principal is None or caller_principal.is_admin:
+            return
+        if agent_id != caller_principal.agent_id:
+            raise PermissionError(
+                f"Credential bound to '{caller_principal.agent_id}' cannot act as '{agent_id}'"
+            )
+
+    def register_bridge(self, bridge: BaseAgentBridge) -> None:
+        """Register or replace an agent bridge."""
+        self.bridges[bridge.agent_id] = bridge
+
+    def _normalize_agent(self, agent_id: str) -> str:
+        normalized = AGENT_ALIASES.get(agent_id.strip().lower(), agent_id.strip().lower())
+        if normalized not in VALID_AGENT_IDS:
+            raise ValueError(
+                f"Unknown agent_id '{agent_id}'. Must be one of: {sorted(VALID_AGENT_IDS)}"
+            )
+        return normalized
+
+    async def _emit(
+        self,
+        event_type: str,
+        source_agent: str,
+        target_agent: str | None = None,
+        payload: dict[str, Any] | None = None,
+    ) -> None:
+        data = payload or {}
+        await self.repository.log_event(
+            event_type=event_type,
+            source_agent=source_agent,
+            target_agent=target_agent,
+            payload_json=data,
+        )
+        await self.event_bus.publish(
+            BusEvent(
+                event_type=event_type,  # type: ignore[arg-type]
+                source_agent=source_agent,
+                target_agent=target_agent,
+                payload=data,
+                created_at=utc_now(),
+            )
+        )
+
+    async def assign_task(
+        self,
+        from_agent: str,
+        to_agent: str,
+        title: str,
+        instructions: str,
+        parent_task_id: str | None = None,
+        wake_target: bool = True,
+        notify_origin: bool = True,
+        caller_principal: AuthenticatedPrincipal | None = None,
+    ) -> tuple[TaskRead, DispatchResult | None]:
+        """Create a task and optionally dispatch it to the target agent bridge."""
+        from_agent = self._normalize_agent(from_agent)
+        to_agent = self._normalize_agent(to_agent)
+        self._enforce_caller_identity(from_agent, caller_principal)
+        await self.repository.touch_agent(from_agent, status="online")
+
+        task = await self.repository.create_task(
+            from_agent=from_agent,
+            to_agent=to_agent,
+            title=title,
+            instructions=instructions,
+            parent_task_id=parent_task_id,
+            notify_origin=notify_origin,
+        )
+        await self._emit(
+            event_type="task_created",
+            source_agent=from_agent,
+            target_agent=to_agent,
+            payload={
+                "task_id": task.id,
+                "title": task.title,
+                "wake_target": wake_target,
+            },
+        )
+
+        dispatch_result: DispatchResult | None = None
+        if wake_target:
+            dispatch_result = await self.dispatch(task)
+            refreshed = await self.repository.get_task(task.id)
+            if refreshed is not None:
+                task = refreshed
+        return task, dispatch_result
+
+    async def dispatch(self, task: TaskRead) -> DispatchResult:
+        """Dispatch a task through the target agent's bridge."""
+        bridge = self.bridges.get(task.to_agent)
+        if bridge is None:
+            return DispatchResult(
+                task_id=task.id,
+                agent_id=task.to_agent,
+                delivered=False,
+                status=task.status,
+                delivery_method="unregistered_bridge",
+                detail=f"No bridge registered for {task.to_agent}",
+            )
+
+        result = await bridge.wake(task)
+        if result.status in {"dispatched", "in_progress"}:
+            async with self._get_task_lock(task.id):
+                await self.repository.transition_task_status(
+                    task.id,
+                    allowed_from={"queued", "dispatched"},
+                    new_status=result.status,
+                )
+
+        await self._emit(
+            event_type="agent_woken",
+            source_agent="hub",
+            target_agent=task.to_agent,
+            payload={
+                "task_id": task.id,
+                "delivered": result.delivered,
+                "delivery_method": result.delivery_method,
+                "status": result.status,
+            },
+        )
+        return result
+
+    async def list_tasks_for_agent(
+        self,
+        agent_id: str,
+        status: str = "pending",
+        caller_principal: AuthenticatedPrincipal | None = None,
+    ) -> list[dict[str, Any]]:
+        """List tasks for an agent, or with status='sent' its own latest requests."""
+        agent_id = self._normalize_agent(agent_id)
+        self._enforce_caller_identity(agent_id, caller_principal)
+        await self.repository.touch_agent(agent_id, status="online")
+        if status == "sent":
+            tasks = await self.repository.list_tasks(from_agent=agent_id, limit=10)
+        else:
+            tasks = await self.repository.list_tasks(agent_id=agent_id, status=status)
+        return [{"task": task.model_dump(mode="json")} for task in tasks]
+
+    async def steer_task(self, task_id: str, text: str) -> bool:
+        async with self._get_task_lock(task_id):
+            return await self.repository.steer(task_id, text)
+
+    async def submit_task(
+        self,
+        task_id: str,
+        agent_id: str,
+        result: str,
+        status: str = "completed",
+        error_message: str | None = None,
+        caller_principal: AuthenticatedPrincipal | None = None,
+    ) -> TaskRead:
+        """Complete or fail a task and notify the caller."""
+        agent_id = self._normalize_agent(agent_id)
+        self._enforce_caller_identity(agent_id, caller_principal)
+        if status not in {"completed", "failed"}:
+            raise ValueError("status must be 'completed' or 'failed'")
+
+        async with self._get_task_lock(task_id):
+            existing = await self.repository.get_task(task_id)
+            if existing is None:
+                raise ValueError(f"Task '{task_id}' not found")
+            if existing.to_agent != agent_id and (
+                caller_principal is None or not caller_principal.is_admin
+            ):
+                raise PermissionError(
+                    f"Task '{task_id}' is assigned to '{existing.to_agent}', not '{agent_id}'"
+                )
+
+            if existing.to_agent == "dots" and await self.repository.needs_reread(task_id):
+                raise TaskRevised(existing)
+
+            await self.repository.touch_agent(agent_id, status="online")
+            updated = await self.repository.transition_task_status(
+                task_id=task_id,
+                allowed_from={"queued", "dispatched", "in_progress"},
+                new_status=status,
+                result=result,
+                error_message=error_message,
+            )
+            if updated is None:
+                raise ValueError(f"Task '{task_id}' is already finalized")
+
+        await self._emit(
+            event_type="task_completed",
+            source_agent=agent_id,
+            target_agent=updated.from_agent,
+            payload={
+                "task_id": updated.id,
+                "status": updated.status,
+                "title": updated.title,
+            },
+        )
+
+        # Notify originating agent bridge unless suppressed (e.g. ACP gateway)
+        if updated.notify_origin and updated.from_agent != agent_id:
+            origin_bridge = self.bridges.get(updated.from_agent)
+            if origin_bridge is not None:
+                try:
+                    await origin_bridge.notify_task_completed(updated)
+                except Exception as exc:
+                    logger.exception(
+                        "Failed to notify origin bridge %s on task completion",
+                        updated.from_agent,
+                    )
+                    await self._emit(
+                        event_type="sync_error",
+                        source_agent="hub",
+                        target_agent=updated.from_agent,
+                        payload={"task_id": updated.id, "error": str(exc)},
+                    )
+
+        return updated
+
+    async def cancel_task(
+        self,
+        task_id: str,
+        reason: str = "Cancelled by ACP client",
+    ) -> TaskRead | None:
+        """Cancel an active task without triggering origin webhooks."""
+        async with self._get_task_lock(task_id):
+            existing = await self.repository.get_task(task_id)
+            if existing is None:
+                return None
+            if existing.status in {"completed", "failed"}:
+                return existing
+            updated = await self.repository.transition_task_status(
+                task_id=task_id,
+                allowed_from={"queued", "dispatched", "in_progress"},
+                new_status="failed",
+                error_message=reason,
+            )
+            if updated is None:
+                return await self.repository.get_task(task_id)
+        await self._emit(
+            event_type="task_completed",
+            source_agent=updated.to_agent,
+            target_agent=updated.from_agent,
+            payload={
+                "task_id": updated.id,
+                "status": updated.status,
+                "title": updated.title,
+            },
+        )
+        return updated
+
+    async def wait_for_task(
+        self,
+        task_id: str,
+        timeout_sec: float = 180.0,
+    ) -> TaskRead | None:
+        """Wait on EventBus until task_id reaches completed/failed or timeout expires."""
+        async with self.event_bus.subscribe() as queue:
+            current = await self.repository.get_task(task_id)
+            if current is None:
+                return None
+            if current.status in {"completed", "failed"}:
+                return current
+
+            deadline = time.monotonic() + max(0.1, timeout_sec)
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(f"Timed out waiting for task '{task_id}'")
+                event = await asyncio.wait_for(queue.get(), timeout=remaining)
+                if (
+                    event.event_type == "task_completed"
+                    and event.payload.get("task_id") == task_id
+                ):
+                    latest = await self.repository.get_task(task_id)
+                    if latest is not None and latest.status in {"completed", "failed"}:
+                        return latest
+
+    async def get_hub_status(self) -> HubStatusRead:
+        """Return status summary of all agents and pending task counts."""
+        agents = await self.repository.list_agents()
+        pending_counts = await self.repository.count_pending_tasks_by_agent()
+        summaries = [
+            AgentSummary(
+                id=agent.id,
+                display_name=agent.display_name,
+                connection_mode=agent.connection_mode,
+                status=agent.status,
+                last_seen_at=agent.last_seen_at,
+                pending_tasks=pending_counts.get(agent.id, 0),
+            )
+            for agent in agents
+        ]
+        return HubStatusRead(
+            agents=summaries,
+            total_pending_tasks=sum(pending_counts.values()),
+        )

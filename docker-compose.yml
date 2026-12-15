@@ -1,0 +1,45 @@
+services:
+  agentRelay:
+    build: .
+    container_name: agentRelay
+    restart: unless-stopped
+    env_file:
+      - .env
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./data:/app/data
+
+  # Optional Cloudflare Tunnel profile for instant HTTPS :443 without opening ports
+  # Run with: docker compose --profile cloudflared up -d
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: agentRelay-cloudflared
+    profiles: ["cloudflared"]
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN}
+    depends_on:
+      - agentRelay
+
+  # Optional Caddy reverse-proxy profile for HTTPS :443 on a VPS with a domain
+  # Run with: docker compose --profile caddy up -d
+  caddy:
+    image: caddy:2-alpine
+    container_name: agentRelay-caddy
+    profiles: ["caddy"]
+    environment:
+      HUB_DOMAIN: ${RELAY_DOMAIN:-${HUB_DOMAIN:-localhost}}
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - agentRelay
+
+volumes:
+  caddy_data:
+  caddy_config:

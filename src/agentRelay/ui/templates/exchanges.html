@@ -1,0 +1,38 @@
+{% from 'macros.html' import duration, stamp, state, heading, fix %}
+<div id="exchanges" data-active="{{ active }}">
+<section class="line" aria-label="Agents">
+{% for c in cards if c.seen %}{% set a=c.agent %}
+<button data-agent="{{ a.id }}" aria-pressed="false" class="{{ 'bad' if c.issue }}">
+<b>{{ a.display_name }}</b>
+<span>{{ 'Needs attention' if c.issue else 'Ready' }}</span>
+<small>{% if a.last_seen_at %}Last active {{ stamp(a.last_seen_at,'ago') }}{% else %}No activity yet{% endif %}</small>
+</button>
+{% endfor %}
+</section>
+{% for c in cards if c.issue %}
+<details class="problem" id="issue-{{ c.agent.id }}">
+<summary><b>{{ c.agent.display_name }}:</b> {{ problems[c.issue].title }}</summary>
+{{ fix(problems[c.issue]) }}
+<a href="#setup/{{ c.agent.id if c.agent.id in ['dots','muse'] else 'openmausbot' }}">Open the setup steps</a>
+</details>
+{% endfor %}
+<div class="filters" role="group" aria-label="Show">
+<button data-filter="all">All <i>{{ rows|length }}</i></button>
+<button data-filter="active">In progress <i>{{ active }}</i></button>
+<button data-filter="problem">Problems <i>{{ broken }}</i></button>
+{% if median is not none %}<span title="Median of the last {{ sample }} answered exchanges">Typical reply: {{ duration(median) }}</span>{% endif %}
+</div>
+<ol class="list">
+{% for r in rows %}{% set t=r.task %}
+<li data-agents="{{ t.from_agent }} {{ t.to_agent }}" data-active="{{ 'yes' if r.active }}" data-problem="{{ 'yes' if r.problem }}" data-text="{{ (t.title ~ ' ' ~ t.instructions ~ ' ' ~ (t.result or ''))|lower }}">
+<a href="#x/{{ t.id }}" id="row-{{ t.id }}">
+<span class="route">{{ names.get(t.from_agent,t.from_agent) }} <span aria-label="to">→</span> {{ names.get(t.to_agent,t.to_agent) }}</span>
+<span class="when">{{ stamp(t.created_at,'short') }}</span>
+<b>{{ heading(t, r.follow_up) }}</b>
+{% if r.problem and r.state != 'problem' %}<span class="state problem">{{ problems[r.problem].title }}</span>{% else %}{{ state(r.state, states) }}{% endif %}
+<span class="took">{{ duration(r.total) }}</span>
+</a></li>
+{% endfor %}
+</ol>
+{% if not rows %}<div class="empty"><h2>No exchanges yet</h2><p>Connect your first agent, then send it a message.</p><a class="button" href="#setup/dots">Connect an agent</a></div>{% endif %}
+</div>

@@ -1,0 +1,5 @@
+{$HUB_DOMAIN:localhost} {
+    reverse_proxy agentRelay:8000 {
+        flush_interval -1
+    }
+}
