@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
 
-from agentRelay.auth import require_ui_auth
+from agentRelay.auth import require_ui_auth, resolve_base_url
 from agentRelay.ui.monitor import detail, overview, utc
 from agentRelay.ui.setup_guide import guides
 
@@ -26,7 +26,10 @@ router = APIRouter(prefix="/ui", tags=["ui"], dependencies=[Depends(require_ui_a
 async def dashboard_page(request: Request) -> HTMLResponse:
     state = request.app.state
     ctx = await overview(state)
-    ctx["guides"] = guides(state.auth_manager.base_url)
+    # Show the address used to open the dashboard: a server can have several names.
+    ctx["guides"] = guides(resolve_base_url(
+        dict(request.headers.raw), request.url.scheme, state.auth_manager.base_url
+    ))
     return templates.TemplateResponse(request, "dashboard.html", ctx)
 
 

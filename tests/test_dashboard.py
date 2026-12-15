@@ -89,6 +89,16 @@ async def test_muse_watch_status(panel, client, app_instance):
     assert "Muse is not watching" not in await panel()
 
 
+async def test_setup_shows_the_address_in_use(client):
+    response = await client.get(
+        "/ui",
+        auth=("test-ui-user", "test-admin-password"),
+        headers={"X-Forwarded-Host": "other.example.com", "X-Forwarded-Proto": "https"},
+    )
+    assert "https://other.example.com/mcp" in response.text
+    assert "https://other.example.com/wake/muse" in response.text
+
+
 async def test_missing_exchange(client):
     response = await client.get("/ui/partials/exchange/none", auth=("test-ui-user",
                                                                   "test-admin-password"))

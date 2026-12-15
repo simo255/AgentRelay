@@ -326,7 +326,7 @@ class AuthManager:
         return access
 
 
-def _resolve_base_url_from_headers(
+def resolve_base_url(
     headers: dict[bytes, bytes], scheme: str, fallback: str
 ) -> str:
     host = headers.get(b"x-forwarded-host") or headers.get(b"host")
@@ -360,7 +360,7 @@ class MCPAuthMiddleware:
 
         principal = self.auth_manager.authenticate_bearer(token)
         if principal is None:
-            base = _resolve_base_url_from_headers(
+            base = resolve_base_url(
                 headers, scope.get("scheme", "http"), self.auth_manager.base_url
             )
             metadata_url = f"{base}/.well-known/oauth-protected-resource"
@@ -390,7 +390,7 @@ def create_oauth_router(auth_manager: AuthManager) -> APIRouter:
             k.lower().encode("latin-1"): v.encode("latin-1")
             for k, v in request.headers.items()
         }
-        return _resolve_base_url_from_headers(
+        return resolve_base_url(
             raw_headers, request.url.scheme, auth_manager.base_url
         )
 
