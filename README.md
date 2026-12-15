@@ -1,3 +1,5 @@
+<img src="src/agentRelay/ui/templates/logo.svg" alt="AgentRelay logo: a golden gauntlet with colored gems" width="120" height="120">
+
 # AgentRelay
 
 **Talk to your cloud AI agents from [OpenMausBot](https://github.com/milind-soni/OpenMausBot), and let them talk to each other.**
