@@ -29,6 +29,8 @@ TARGET_LABELS: dict[str, str] = {
 PROGRESS_DELAY = 8.0
 PROGRESS_POLL_SEC = 4.0
 PROGRESS_UPDATE_SEC = 20.0
+# OpenMausBot cuts longer step titles.
+MAX_STEP_TITLE = 80
 WAIT_SLICE_SEC = 55.0
 RECONNECT_DELAY = 2.0
 CLEANUP_EVERY_SEC = 86400
@@ -138,7 +140,8 @@ class ACPGateway:
         self._steer_locks: dict[str, asyncio.Lock] = {}
         self._creating: set[str] = set()
         self._cancel_requested: set[str] = set()
-        self._visible_progress: set[str] = set()
+        # The step shown as running in the chat, for each task.
+        self._open_steps: dict[str, str] = {}
         self._queues: dict[str, deque[tuple[Any, str]]] = {}
         self._processed_requests: set[str] = set()
 
@@ -284,30 +287,37 @@ class ACPGateway:
     async def _progress(
         self, client: httpx.AsyncClient, sid: str, task_id: str, target: str
     ) -> None:
-        """Show the agent's latest note as soon as it changes, and the time regularly."""
-        started = time.monotonic()
+        """Show each note of the agent as a new step.
+
+        OpenMausBot reads the title of a step only when it starts, so renaming one shows nothing.
+        """
         await asyncio.sleep(PROGRESS_DELAY)
-        shown, shown_at = None, 0.0
-        first = True
+        title, shown_at, count = "", 0.0, 0
         while True:
-            # Keep the last note when the server cannot be reached.
-            note = await self._read_note(client, task_id) or shown
+            # Keep the current step when the server cannot be reached.
+            note = await self._read_note(client, task_id)
+            wanted = note or title or f"Waiting for {target}"
+            if len(wanted) > MAX_STEP_TITLE:
+                wanted = wanted[: MAX_STEP_TITLE - 1].rstrip() + "…"
             now = time.monotonic()
-            if first or note != shown or now - shown_at >= PROGRESS_UPDATE_SEC:
-                label = f"{target}: {note}" if note else f"Waiting for {target}"
-                await self._tool_status(
-                    sid, task_id, "in_progress", f"{label} | {int(now - started)}s", first
-                )
-                self._visible_progress.add(task_id)
-                shown, shown_at, first = note, now, False
+            if wanted != title:
+                if previous := self._open_steps.get(task_id):
+                    await self._tool_status(sid, previous, "completed", title)
+                step = f"{task_id}-{count}"
+                self._open_steps[task_id] = step
+                await self._tool_status(sid, step, "in_progress", wanted, True)
+                title, shown_at, count = wanted, now, count + 1
+            elif now - shown_at >= PROGRESS_UPDATE_SEC:
+                await self._tool_status(sid, self._open_steps[task_id], "in_progress", title)
+                shown_at = now
             await asyncio.sleep(PROGRESS_POLL_SEC)
 
     async def _tool_status(
-        self, sid: str, task_id: str, status: str, title: str, first: bool = False
+        self, sid: str, step_id: str, status: str, title: str, first: bool = False
     ) -> None:
         update = {
             "sessionUpdate": "tool_call" if first else "tool_call_update",
-            "toolCallId": task_id,
+            "toolCallId": step_id,
             "title": title,
             "status": status,
         }
@@ -390,11 +400,10 @@ class ACPGateway:
             finally:
                 progress.cancel()
                 await asyncio.gather(progress, return_exceptions=True)
-                if task_id in self._visible_progress:
-                    self._visible_progress.discard(task_id)
+                if step := self._open_steps.pop(task_id, None):
                     ok = completed and completed.get("status") == "completed"
                     await self._tool_status(
-                        session.session_id, task_id, "completed" if ok else "failed",
+                        session.session_id, step, "completed" if ok else "failed",
                         "Reply received" if ok else "Wait ended without a reply",
                     )
             # Finish the command acknowledgement before returning the original answer.

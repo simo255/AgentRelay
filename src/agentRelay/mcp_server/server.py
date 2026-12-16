@@ -322,7 +322,7 @@ def create_mcp_server(router: AgentRouter, roster: RosterBroker | None = None) -
     )
     @readable_errors
     async def task_progress(task_id: str, agent_id: str, note: str) -> dict[str, Any]:
-        """Show the waiting user what you are doing now, in one short sentence in their language.
+        """Show the waiting user what you are doing now, in their language, under 80 characters.
 
         Use it before each long step, or to say that you need an approval in your own app.
         Not for the answer: that always goes through task_submit. Skip it if it needs an approval.

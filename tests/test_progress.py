@@ -26,18 +26,20 @@ async def test_note_reaches_the_chat(client, app_instance, tmp_path, monkeypatch
     monkeypatch.setattr("agentRelay.acp.gateway.PROGRESS_DELAY", 0.01)
     monkeypatch.setattr("agentRelay.acp.gateway.PROGRESS_POLL_SEC", 0.01)
     bundle = app_instance.state.mcp_bundle
-    titles, seen = [], asyncio.Event()
+    updates, started = [], asyncio.Event()
 
     async def write(message):
-        update_ = message.get("params", {}).get("update", {})
-        if "title" in update_:
-            titles.append(update_["title"])
-            seen.set()
+        step = message.get("params", {}).get("update", {})
+        if "toolCallId" in step:
+            updates.append((step["sessionUpdate"], step["toolCallId"], step["status"],
+                            step["title"]))
+            if step["sessionUpdate"] == "tool_call":
+                started.set()
 
-    async def next_title() -> str:
-        await asyncio.wait_for(seen.wait(), 3)
-        seen.clear()
-        return titles[-1]
+    async def next_step() -> str:
+        await asyncio.wait_for(started.wait(), 3)
+        started.clear()
+        return updates[-1][3]
 
     gateway = ACPGateway("http://testserver", "test-secret-token", write_line=write,
                          session_store=ACPSessionStore(tmp_path / "s.json"))
@@ -45,16 +47,25 @@ async def test_note_reaches_the_chat(client, app_instance, tmp_path, monkeypatch
     await gateway.handle_message({"id": 1, "method": "session/prompt",
                                   "params": {"sessionId": sid, "prompt": "Compare"}}, client)
     worker = gateway._inflight_prompts[sid]
-    assert (await next_title()).startswith("Waiting for dots | ")
+    assert await next_step() == "Waiting for dots"
     task_id = (await bundle.task_list(agent_id="dots"))[0]["task"]["id"]
-    for note in ("Je cherche les prix", "J'attends ton accord"):
+    long_note = "Je compare " + "x" * 100
+    for note in ("Je cherche les prix", long_note):
         result = await bundle.task_progress(task_id=task_id, agent_id="dots", note=note)
         assert result["shown"] is True
-        assert (await next_title()).startswith(f"dots: {note} | ")
+        title = await next_step()
+        assert title == note if len(note) <= 80 else len(title) == 80 and title.endswith("…")
     await bundle.task_submit(task_id=task_id, agent_id="dots", result="42")
     await asyncio.wait_for(worker, 3)
-    # Unchanged notes are not sent again at every check.
-    assert len(titles) == 4 and titles[-1] == "Reply received"
+
+    # OpenMausBot only reads the title of a step that starts: each note needs its own step.
+    steps = [u[1] for u in updates if u[0] == "tool_call"]
+    assert len(steps) == len(set(steps)) == 3
+    # Every step is closed once, before the next one starts, and unchanged notes are not repeated.
+    assert [(u[1], u[2]) for u in updates] == [
+        pair for step in steps for pair in ((step, "in_progress"), (step, "completed"))]
+    assert updates[-1][3] == "Reply received"
+    assert not gateway._open_steps
 
 
 async def test_notes_are_private_short_and_limited(client, app_instance):
