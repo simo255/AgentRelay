@@ -18,7 +18,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from agentRelay.acp.roster import BOT_ID_SETTINGS, RosterBroker
 from agentRelay.auth import current_principal
-from agentRelay.bridges.dots_bridge import reply_route
+from agentRelay.bridges.dots_bridge import PROGRESS_RULE, reply_route
 from agentRelay.core.router import AgentRouter, TaskRevised
 from agentRelay.mcp_server.events import MCPEventManager
 
@@ -76,7 +76,7 @@ def create_mcp_server(router: AgentRouter, roster: RosterBroker | None = None) -
             "- Use `task_list` to check your incoming messages/tasks and `task_submit` to reply. "
             "Read replies to your own requests with `task_list(status='sent')`.\n"
             "- For work longer than about a minute, `task_progress` shows the user a short status. "
-            "It is optional and never replaces `task_submit`."
+            "Follow `progress_required` when a task has it. It never replaces `task_submit`."
         ),
     )
 
@@ -140,6 +140,8 @@ def create_mcp_server(router: AgentRouter, roster: RosterBroker | None = None) -
         ]
         for item in items:
             task = item["task"]
+            if task["id"] in ids:
+                item["progress_required"] = PROGRESS_RULE
             if task["id"] in ids and (ctx := roster.context(task["id"])):
                 item["mausbot"] = ctx
                 item["reply_required"] = reply_route(ctx["scope"], task["to_agent"])
@@ -322,7 +324,7 @@ def create_mcp_server(router: AgentRouter, roster: RosterBroker | None = None) -
     async def task_progress(task_id: str, agent_id: str, note: str) -> dict[str, Any]:
         """Show the waiting user what you are doing now, in one short sentence in their language.
 
-        Optional. Use it before a long step, or to say that you need an approval in your own app.
+        Use it before each long step, or to say that you need an approval in your own app.
         Not for the answer: that always goes through task_submit. Skip it if it needs an approval.
         """
         shown = await router.report_progress(

@@ -56,6 +56,22 @@ _MAUSBOT_TIME_MARKER = re.compile(
 )
 
 
+# Passages of other conversations. OpenMausBot removes both markers from the passages themselves.
+_MAUSBOT_RECALL = re.compile(
+    r"Recalled for this message\b.*?\[end of recalled passages[^\]\n]*\]\s*", re.DOTALL
+)
+
+
+def _strip_mausbot_context(text: str) -> str:
+    """Keep only the message: cloud agents have their own memory and must not read other chats."""
+    stripped = _strip_mausbot_preamble(text)
+    if time_line := _MAUSBOT_TIME_MARKER.match(stripped):
+        stripped = stripped[time_line.end() :]
+    if recall := _MAUSBOT_RECALL.match(stripped):
+        stripped = stripped[recall.end() :]
+    return stripped.strip()
+
+
 def _strip_mausbot_preamble(text: str) -> str:
     """Strip OpenMausBot's internal system prompt preamble when present."""
     stripped = text.strip()
@@ -75,7 +91,7 @@ def _strip_mausbot_preamble(text: str) -> str:
 
 def _extract_prompt_text(prompt_blocks: Any) -> str:
     if isinstance(prompt_blocks, str):
-        return _strip_mausbot_preamble(prompt_blocks)
+        return _strip_mausbot_context(prompt_blocks)
     if not isinstance(prompt_blocks, list):
         return ""
     parts: list[str] = []
@@ -84,7 +100,7 @@ def _extract_prompt_text(prompt_blocks: Any) -> str:
             text = block.get("text")
             if isinstance(text, str) and text.strip():
                 parts.append(text.strip())
-    return _strip_mausbot_preamble("\n\n".join(parts))
+    return _strip_mausbot_context("\n\n".join(parts))
 
 
 class ACPGateway:

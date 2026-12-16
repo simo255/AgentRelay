@@ -6,6 +6,12 @@ from agentRelay.bridges.base import BaseAgentBridge
 from agentRelay.core.schemas import DispatchResult, TaskRead
 from agentRelay.mcp_server.events import MCPEventManager
 
+PROGRESS_RULE = (
+    "The user is waiting in a chat and sees only what you send. If you need more than 30 seconds, "
+    "call task_progress before you start, then at each new step, with one short sentence in the "
+    "user's language. Do not keep the steps for the final answer."
+)
+
 
 def reply_route(scope: str, agent: str = "dots") -> str:
     """Sent once per turn, in task_list. The wake event only points there."""
@@ -16,7 +22,7 @@ def reply_route(scope: str, agent: str = "dots") -> str:
         "thread's content. Contact another bot only if the message asks: mausbot_list_bots, "
         "mausbot_coordinate once, then submit a short note. The result returns as a new task "
         "('report on assignment'): use it, do not delegate again. Other sensitive actions still "
-        "need approval. Long work? Use task_progress."
+        "need approval. Follow progress_required too."
         + (
             " In your replies write bot names without @: an @ makes that bot answer again."
             if scope == "group"
