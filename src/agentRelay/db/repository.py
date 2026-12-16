@@ -302,6 +302,16 @@ class AgentRelayRepository:
                 )
             )
 
+    async def progress_notes(self, task_id: str) -> list[str]:
+        """Return what the agent said while working on a task, oldest first."""
+        async with self._session_factory() as session:
+            note = EventLog.payload_json["note"].as_string()
+            stmt = select(note).where(
+                EventLog.event_type == "task_progress",
+                EventLog.payload_json["task_id"].as_string() == task_id,
+            )
+            return list((await session.execute(stmt.order_by(EventLog.id))).scalars())
+
     async def events_for_window(self, task: TaskRead) -> list[EventLogRead]:
         """Return the events recorded while a task was open."""
         async with self._session_factory() as session:

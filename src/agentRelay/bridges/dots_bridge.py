@@ -16,7 +16,7 @@ def reply_route(scope: str, agent: str = "dots") -> str:
         "thread's content. Contact another bot only if the message asks: mausbot_list_bots, "
         "mausbot_coordinate once, then submit a short note. The result returns as a new task "
         "('report on assignment'): use it, do not delegate again. Other sensitive actions still "
-        "need approval."
+        "need approval. Long work? Use task_progress."
         + (
             " In your replies write bot names without @: an @ makes that bot answer again."
             if scope == "group"

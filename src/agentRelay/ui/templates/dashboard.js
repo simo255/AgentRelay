@@ -169,7 +169,7 @@ const stream = new EventSource('/ui/stream')
 const status = () => { $('live').dataset.ok = online; $('live').textContent = online ? 'Live' : 'Reconnecting' }
 stream.onopen = () => { online = true; status(); schedule(300) }
 stream.onerror = () => { online = false; status() }
-for (const name of ['task_created', 'agent_woken', 'task_completed', 'sync_error']) {
+for (const name of ['task_created', 'agent_woken', 'task_progress', 'task_completed', 'sync_error']) {
   stream.addEventListener(name, () => schedule(250))
 }
 window.onhashchange = navigate

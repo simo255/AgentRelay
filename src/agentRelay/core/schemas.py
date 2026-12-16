@@ -12,6 +12,7 @@ TaskStatus = Literal["queued", "dispatched", "in_progress", "completed", "failed
 EventType = Literal[
     "task_created",
     "agent_woken",
+    "task_progress",
     "task_completed",
     "sync_error",
 ]

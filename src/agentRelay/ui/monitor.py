@@ -50,6 +50,7 @@ def exchange(task: Any, events: list, now: datetime) -> dict[str, Any]:
     total = max(0.0, (end - start).total_seconds())
     push = next((e for e in reversed(events) if e.event_type == "agent_woken"), None)
     listed = next((e for e in events if e.event_type == "mcp_listed"), None)
+    progress = next((e for e in reversed(events) if e.event_type == "task_progress"), None)
     delivered = push if push and push.payload_json.get("delivered") else None
 
     problem = None
@@ -59,11 +60,13 @@ def exchange(task: Any, events: list, now: datetime) -> dict[str, Any]:
         problem = failure(task, total)
         state = "problem" if problem else "stopped"
     else:
-        state = "read" if listed or task.status == "in_progress" else (
+        # An agent that says what it is doing is not stuck.
+        quiet = (now - utc(progress.created_at)).total_seconds() if progress else total
+        state = "read" if listed or progress or task.status == "in_progress" else (
             "sent" if task.status == "dispatched" else "queued")
-        if push and not delivered and not listed:
+        if push and not delivered and state != "read":
             problem = "delivery"
-        elif total >= SLOW_SEC:
+        elif quiet >= SLOW_SEC:
             problem = ("mausbot_reply" if task.to_agent == "mausbot"
                        else "no_reply" if state == "read" else "not_read")
 
@@ -83,6 +86,7 @@ def exchange(task: Any, events: list, now: datetime) -> dict[str, Any]:
         "task": task, "active": active, "state": state, "problem": problem, "total": total,
         "phases": phases, "follow_up": any(x in task.instructions for x in FOLLOW_UPS),
         "events": events, "offset": offset,
+        "note": progress.payload_json["note"] if active and progress else None,
     }
 
 

@@ -33,6 +33,10 @@ WAKE_RETRY_DELAYS = (5.0, 30.0, 120.0, 300.0)
 # Marks a request whose chat gave up waiting. Only these accept a reply after being closed.
 CHAT_TIMEOUT = "Timed out: the chat stopped waiting"
 
+# Keeps a looping agent from filling the log.
+MAX_PROGRESS_NOTES = 30
+MAX_NOTE_LENGTH = 160
+
 VALID_AGENT_IDS = {"mausbot", "dots", "duet", "gemini", "muse"}
 
 AGENT_ALIASES: dict[str, str] = {
@@ -286,6 +290,39 @@ class AgentRouter:
     async def steer_task(self, task_id: str, text: str) -> bool:
         async with self._get_task_lock(task_id):
             return await self.repository.steer(task_id, text)
+
+    async def report_progress(
+        self,
+        task_id: str,
+        agent_id: str,
+        note: str,
+        caller_principal: AuthenticatedPrincipal | None = None,
+    ) -> bool:
+        """Show the sender what the agent is doing. Return False when nobody can see it."""
+        agent_id = self._normalize_agent(agent_id)
+        self._enforce_caller_identity(agent_id, caller_principal)
+        note = " ".join(note.split())[:MAX_NOTE_LENGTH]
+        if not note:
+            raise ValueError("note must not be empty")
+        async with self._get_task_lock(task_id):
+            task = await self.repository.get_task(task_id)
+            # The same answer for a task of another agent, so IDs cannot be tested.
+            if task is None or task.to_agent != agent_id:
+                raise ValueError(f"Task '{task_id}' not found")
+            await self._mark_seen(agent_id, caller_principal)
+            if task.status in {"completed", "failed"}:
+                return False
+            notes = await self.repository.progress_notes(task_id)
+            if len(notes) >= MAX_PROGRESS_NOTES:
+                return False
+            if not notes or notes[-1] != note:
+                await self._emit(
+                    event_type="task_progress",
+                    source_agent=agent_id,
+                    target_agent=task.from_agent,
+                    payload={"task_id": task_id, "note": note},
+                )
+        return True
 
     async def submit_task(
         self,

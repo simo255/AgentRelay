@@ -69,6 +69,16 @@ async def get_task(task: TaskRead = Depends(_readable_task)) -> TaskRead:
     return task
 
 
+@router.get("/tasks/{task_id}/progress")
+async def get_progress(
+    task: TaskRead = Depends(_readable_task),
+    agent_router: AgentRouter = Depends(_get_router),
+) -> dict[str, str | None]:
+    """Return the latest note of the agent working on the task."""
+    notes = await agent_router.repository.progress_notes(task.id)
+    return {"note": notes[-1] if notes else None}
+
+
 @router.post("/tasks", status_code=201)
 async def create_task(
     payload: TaskCreate,

@@ -15,7 +15,7 @@
 <div class="message from"><b>{{ sender }}</b><pre>{{ t.instructions }}</pre></div>
 {% if consulted %}<p class="note">{{ target }} asked {{ consulted|map(attribute='name')|join(', ') }}. The result arrives as a new exchange.</p>{% endif %}
 {% if t.result %}<div class="message to"><b>{{ target }}</b><pre>{{ t.result }}</pre></div>
-{% elif x.active %}<div class="message to waiting"><b>{{ target }}</b><p>{{ states[x.state][1] }}</p></div>{% endif %}
+{% elif x.active %}<div class="message to waiting"><b>{{ target }}</b><p>{{ x.note or states[x.state][1] }}</p></div>{% endif %}
 </section>
 
 <section class="timing" aria-label="Timing"><h3>Where the time went</h3>

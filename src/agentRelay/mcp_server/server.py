@@ -33,6 +33,7 @@ class MCPToolsBundle:
     task_assign: Any
     task_list: Any
     task_submit: Any
+    task_progress: Any
     hub_status: Any
     mausbot_list_bots: Any
     mausbot_coordinate: Any
@@ -73,7 +74,9 @@ def create_mcp_server(router: AgentRouter, roster: RosterBroker | None = None) -
             "`wake_target=True` (use `to_agent='mausbot'` by default if the user says "
             "'send to AgentRelay' or 'message MausBot').\n"
             "- Use `task_list` to check your incoming messages/tasks and `task_submit` to reply. "
-            "Read replies to your own requests with `task_list(status='sent')`."
+            "Read replies to your own requests with `task_list(status='sent')`.\n"
+            "- For work longer than about a minute, `task_progress` shows the user a short status. "
+            "It is optional and never replaces `task_submit`."
         ),
     )
 
@@ -307,6 +310,33 @@ def create_mcp_server(router: AgentRouter, roster: RosterBroker | None = None) -
             }
         return updated.model_dump(mode="json")
 
+    @mcp.tool(
+        annotations=ToolAnnotations(
+            read_only_hint=False,
+            destructive_hint=False,
+            idempotent_hint=True,
+            open_world_hint=False,
+        )
+    )
+    @readable_errors
+    async def task_progress(task_id: str, agent_id: str, note: str) -> dict[str, Any]:
+        """Show the waiting user what you are doing now, in one short sentence in their language.
+
+        Optional. Use it before a long step, or to say that you need an approval in your own app.
+        Not for the answer: that always goes through task_submit. Skip it if it needs an approval.
+        """
+        shown = await router.report_progress(
+            task_id=task_id, agent_id=agent_id, note=note, caller_principal=current_principal.get()
+        )
+        return {
+            "task_id": task_id,
+            "shown": shown,
+            "next_action": (
+                "Continue the work, then send the answer with task_submit." if shown
+                else "Do not send more progress for this task. Send the answer with task_submit."
+            ),
+        }
+
     @mcp.tool()
     async def hub_status() -> dict[str, Any]:
         """Return all agents, their status, last_seen_at, and pending task counts.
@@ -322,6 +352,7 @@ def create_mcp_server(router: AgentRouter, roster: RosterBroker | None = None) -
         task_assign=task_assign,
         task_list=task_list,
         task_submit=task_submit,
+        task_progress=task_progress,
         hub_status=hub_status,
         mausbot_list_bots=mausbot_list_bots,
         mausbot_coordinate=mausbot_coordinate,

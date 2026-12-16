@@ -84,7 +84,7 @@ tests/
 
 ### `event_logs`
 - `id` (int, PK autoincrement)
-- `event_type` (str): `"task_created" | "agent_woken" | "task_completed" | "sync_error" | "alert_sent"`
+- `event_type` (str): `"task_created" | "agent_woken" | "task_progress" | "task_completed" | "sync_error" | "alert_sent"`
 - `source_agent` (str)
 - `target_agent` (str, nullable)
 - `payload_json` (JSON)
@@ -102,9 +102,10 @@ tests/
 1. `task_assign(from_agent, to_agent, title, instructions, wake_target=True)`
 2. `task_list(agent_id, status="pending")`
 3. `task_submit(task_id, agent_id, result, status="completed")`
-4. `hub_status()`
-5. `mausbot_list_bots`, `mausbot_coordinate`, `mausbot_assignment_status`: see `docs/bot-delegation.md`
-6. **MCP 2.0 Events:** `events/list`, `events/subscribe`, `events/unsubscribe` exposing `task.assigned` with Standard Webhooks HMAC-SHA256 delivery.
+4. `task_progress(task_id, agent_id, note)`
+5. `hub_status()`
+6. `mausbot_list_bots`, `mausbot_coordinate`, `mausbot_assignment_status`: see `docs/bot-delegation.md`
+7. **MCP 2.0 Events:** `events/list`, `events/subscribe`, `events/unsubscribe` exposing `task.assigned` with Standard Webhooks HMAC-SHA256 delivery.
 
 ---
 

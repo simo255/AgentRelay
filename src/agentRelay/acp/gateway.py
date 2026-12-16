@@ -27,6 +27,8 @@ TARGET_LABELS: dict[str, str] = {
 }
 
 PROGRESS_DELAY = 8.0
+PROGRESS_POLL_SEC = 4.0
+PROGRESS_UPDATE_SEC = 20.0
 WAIT_SLICE_SEC = 55.0
 RECONNECT_DELAY = 2.0
 CLEANUP_EVERY_SEC = 86400
@@ -251,17 +253,38 @@ class ACPGateway:
             await self._emit_text_chunk(sid, line)
             await self._reply(req_id, {"stopReason": "end_turn"})
 
-    async def _progress(self, sid: str, task_id: str, target: str) -> None:
+    async def _read_note(self, client: httpx.AsyncClient, task_id: str) -> str | None:
+        """Return what the agent says it is doing. Progress must never end a chat."""
+        try:
+            resp = await client.get(
+                f"{self.base_url}/api/tasks/{task_id}/progress",
+                headers=self._headers(),
+                timeout=5.0,
+            )
+            return resp.json().get("note") if resp.status_code == 200 else None
+        except (httpx.HTTPError, ValueError):
+            return None
+
+    async def _progress(
+        self, client: httpx.AsyncClient, sid: str, task_id: str, target: str
+    ) -> None:
+        """Show the agent's latest note as soon as it changes, and the time regularly."""
         started = time.monotonic()
         await asyncio.sleep(PROGRESS_DELAY)
+        shown, shown_at = None, 0.0
         first = True
         while True:
-            elapsed = int(time.monotonic() - started)
-            await self._tool_status(sid, task_id, "in_progress",
-                                    f"Waiting for {target} | {elapsed}s", first)
-            self._visible_progress.add(task_id)
-            first = False
-            await asyncio.sleep(20)
+            # Keep the last note when the server cannot be reached.
+            note = await self._read_note(client, task_id) or shown
+            now = time.monotonic()
+            if first or note != shown or now - shown_at >= PROGRESS_UPDATE_SEC:
+                label = f"{target}: {note}" if note else f"Waiting for {target}"
+                await self._tool_status(
+                    sid, task_id, "in_progress", f"{label} | {int(now - started)}s", first
+                )
+                self._visible_progress.add(task_id)
+                shown, shown_at, first = note, now, False
+            await asyncio.sleep(PROGRESS_POLL_SEC)
 
     async def _tool_status(
         self, sid: str, task_id: str, status: str, title: str, first: bool = False
@@ -343,7 +366,7 @@ class ACPGateway:
                     }},
                 })
             progress = asyncio.create_task(
-                self._progress(session.session_id, task_id, session.target_agent)
+                self._progress(client, session.session_id, task_id, session.target_agent)
             )
             completed = None
             try:
