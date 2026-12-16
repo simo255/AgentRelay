@@ -1,12 +1,14 @@
-"""Task privacy between agents, wake-up retries and cleanup of old data."""
+"""Task privacy, wake-up retries, cleanup of old data and chats during a restart."""
 
 import asyncio
 from datetime import timedelta
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from sqlalchemy import update
 
+from agentRelay.acp import ACPGateway, ACPSessionStore
 from agentRelay.core.schemas import DispatchResult
 from agentRelay.db.models import EventLog, Task, utc_now
 
@@ -125,3 +127,63 @@ async def test_purge_keeps_recent_and_open_tasks(app_instance) -> None:
     recent = await repo.get_task(tasks["recent"].id)
     assert recent.result == "done" and recent.parent_task_id is None
     assert await repo.purge(90) == (0, 0)
+
+
+async def _ask(handler, timeout_sec: float, tmp_path, monkeypatch) -> tuple[list[dict], list[str]]:
+    """Run one chat turn against a fake server. `handler` answers the wait requests."""
+    monkeypatch.setattr("agentRelay.acp.gateway.RECONNECT_DELAY", 0.01)
+    sent, paths = [], []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        if request.url.path.endswith("/wait"):
+            return handler(request)
+        return httpx.Response(201, json={"task": {"id": "t1"}})
+
+    async def write(message: dict) -> None:
+        sent.append(message)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        store = ACPSessionStore(path=tmp_path / "sessions.json")
+        gateway = ACPGateway("http://relay", "t", "muse", timeout_sec, store, http, write)
+        await gateway.handle_message({"id": 1, "method": "session/new"}, http)
+        sid = sent[-1]["result"]["sessionId"]
+        await gateway.handle_message(
+            {"id": 2, "method": "session/prompt", "params": {"sessionId": sid, "prompt": "hi"}},
+            http,
+        )
+        await asyncio.wait_for(gateway._inflight_prompts[sid], 5)
+    return sent, paths
+
+
+async def test_chat_survives_a_server_restart(tmp_path, monkeypatch) -> None:
+    outages = [httpx.ReadError("closed"), httpx.ConnectError("refused"), 502, 503]
+
+    def wait(request: httpx.Request) -> httpx.Response:
+        if outages:
+            outage = outages.pop(0)
+            if isinstance(outage, Exception):
+                raise outage
+            return httpx.Response(outage)
+        return httpx.Response(200, json={"id": "t1", "status": "completed", "result": "hello"})
+
+    sent, paths = await _ask(wait, 5, tmp_path, monkeypatch)
+    assert sent[-2]["params"]["update"]["content"]["text"] == "hello"
+    assert sent[-1]["result"] == {"stopReason": "end_turn"}
+    assert paths.count("/api/tasks") == 1
+    assert not any(path.endswith("/cancel") for path in paths)
+
+
+async def test_chat_still_times_out_when_server_stays_down(tmp_path, monkeypatch) -> None:
+    def wait(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused")
+
+    sent, paths = await _ask(wait, 0.3, tmp_path, monkeypatch)
+    assert "Timed out" in sent[-2]["params"]["update"]["content"]["text"]
+    assert paths[-1].endswith("/cancel")
+
+
+async def test_refused_wait_closes_the_task(tmp_path, monkeypatch) -> None:
+    sent, paths = await _ask(lambda _: httpx.Response(401), 5, tmp_path, monkeypatch)
+    assert sent[-1]["error"]["code"] == -32603
+    assert paths[-1].endswith("/cancel")

@@ -51,8 +51,9 @@ async def test_muse_turn_is_woken_and_answered(
         items = await router.list_tasks_for_agent("muse", caller_principal=muse)
         (task,) = [i["task"] for i in items if not i["task"]["notify_origin"]]
         assert task["id"] not in str(state)
+        turn = gateway._inflight_prompts[sid]
         await router.submit_task(task["id"], "muse", f"Answer {number}", caller_principal=muse)
-        await asyncio.wait_for(gateway._inflight_prompts[sid], 5)
+        await asyncio.wait_for(turn, 5)
         # Finishing a task must not wake Muse again.
         assert await signal() == {"pending": 0, "latest": state["latest"]}
         markers.append(state["latest"])

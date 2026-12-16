@@ -28,6 +28,7 @@ TARGET_LABELS: dict[str, str] = {
 
 PROGRESS_DELAY = 8.0
 WAIT_SLICE_SEC = 55.0
+RECONNECT_DELAY = 2.0
 
 
 def _config_options(current_target: str, locked: bool = False) -> list[dict[str, Any]]:
@@ -189,19 +190,29 @@ class ACPGateway:
     async def _wait_relay_task(
         self, client: httpx.AsyncClient, task_id: str
     ) -> dict[str, Any] | None:
+        """Wait for the reply. The task is stored, so a server restart does not end the wait."""
         deadline = time.monotonic() + self.timeout_sec
         while True:
             remaining = deadline - time.monotonic()
             if remaining < 0.05:
                 return None
             slice_sec = max(0.1, min(WAIT_SLICE_SEC, remaining))
-            resp = await client.get(
-                f"{self.base_url}/api/tasks/{task_id}/wait",
-                params={"timeout": round(slice_sec, 2)},
-                headers=self._headers(),
-                timeout=slice_sec + 10.0,
-            )
+            try:
+                resp = await client.get(
+                    f"{self.base_url}/api/tasks/{task_id}/wait",
+                    params={"timeout": round(slice_sec, 2)},
+                    headers=self._headers(),
+                    timeout=slice_sec + 10.0,
+                )
+            except httpx.TransportError as exc:
+                logger.warning("AgentRelay unreachable, still waiting for %s: %r", task_id, exc)
+                await asyncio.sleep(min(RECONNECT_DELAY, remaining))
+                continue
             if resp.status_code == 408:
+                continue
+            # A reverse proxy answers these while the server restarts.
+            if resp.status_code in {502, 503, 504}:
+                await asyncio.sleep(min(RECONNECT_DELAY, remaining))
                 continue
             resp.raise_for_status()
             return dict(resp.json())
@@ -376,7 +387,7 @@ class ACPGateway:
                 await self._cancel_relay_task(client, task_id)
             await self._reply(req_id, {"stopReason": "cancelled"})
         except Exception as exc:
-            if task_id and native:
+            if task_id:
                 await self._cancel_relay_task(client, task_id)
             logger.exception("ACP prompt turn failed")
             await self._reply_error(req_id, -32603, str(exc))
