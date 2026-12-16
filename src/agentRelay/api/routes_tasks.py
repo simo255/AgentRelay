@@ -1,12 +1,12 @@
 """REST endpoints for tasks and hub status."""
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from agentRelay.auth import AuthenticatedPrincipal, require_api_auth, require_api_principal
-from agentRelay.core.router import AgentRouter
+from agentRelay.core.router import CHAT_TIMEOUT, AgentRouter
 from agentRelay.core.schemas import DispatchResult, HubStatusRead, TaskCreate, TaskRead, TaskSubmit
 
 router = APIRouter(prefix="/api", tags=["tasks"], dependencies=[Depends(require_api_auth)])
@@ -166,10 +166,14 @@ async def wait_for_task(
 )
 async def cancel_task(
     task_id: str,
+    reason: Literal["timeout"] | None = None,
     agent_router: AgentRouter = Depends(_get_router),
 ) -> TaskRead:
-    """Cancel a pending/dispatched task."""
-    task = await agent_router.cancel_task(task_id=task_id)
+    """Cancel a pending/dispatched task. With reason=timeout, a late reply is still accepted."""
+    if reason == "timeout":
+        task = await agent_router.cancel_task(task_id, CHAT_TIMEOUT)
+    else:
+        task = await agent_router.cancel_task(task_id)
     if task is None:
         raise HTTPException(status_code=404, detail="Task not found")
     return task

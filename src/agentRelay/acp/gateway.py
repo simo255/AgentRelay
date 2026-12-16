@@ -29,6 +29,7 @@ TARGET_LABELS: dict[str, str] = {
 PROGRESS_DELAY = 8.0
 WAIT_SLICE_SEC = 55.0
 RECONNECT_DELAY = 2.0
+CLEANUP_EVERY_SEC = 86400
 
 
 def _config_options(current_target: str, locked: bool = False) -> list[dict[str, Any]]:
@@ -217,10 +218,13 @@ class ACPGateway:
             resp.raise_for_status()
             return dict(resp.json())
 
-    async def _cancel_relay_task(self, client: httpx.AsyncClient, task_id: str) -> None:
+    async def _cancel_relay_task(
+        self, client: httpx.AsyncClient, task_id: str, reason: str | None = None
+    ) -> None:
         try:
             await client.post(
                 f"{self.base_url}/api/tasks/{task_id}/cancel",
+                params={"reason": reason} if reason else None,
                 headers=self._headers(),
                 timeout=10.0,
             )
@@ -358,10 +362,11 @@ class ACPGateway:
             async with self._steer_locks.setdefault(session.session_id, asyncio.Lock()):
                 session.active_task_id = None
             if completed is None:
-                await self._cancel_relay_task(client, task_id)
+                await self._cancel_relay_task(client, task_id, "timeout")
                 await self._emit_text_chunk(
                     session.session_id,
-                    f"Timed out after {int(self.timeout_sec)}s waiting for {session.target_agent}.",
+                    f"Timed out after {int(self.timeout_sec)}s waiting for {session.target_agent}. "
+                    "If it replies later, the answer is saved in the AgentRelay dashboard.",
                 )
                 await self._reply(req_id, {"stopReason": "end_turn"})
                 return
@@ -564,6 +569,12 @@ class ACPGateway:
         if req_id is not None:
             await self._reply_error(req_id, -32601, f"Method not found: {method}")
 
+    async def _clean_daily(self) -> None:
+        """Saving also drops expired chat history, at startup and then once a day."""
+        while True:
+            self.store.save()
+            await asyncio.sleep(CLEANUP_EVERY_SEC)
+
     async def run_stdio(self) -> None:
         """Run the NDJSON ACP event loop over sys.stdin and sys.stdout."""
         import sys
@@ -577,6 +588,7 @@ class ACPGateway:
 
         owns_client = self._external_client is None
         client = self._external_client or httpx.AsyncClient(timeout=30.0)
+        cleanup = asyncio.create_task(self._clean_daily())
         try:
             while True:
                 raw_line = await asyncio.to_thread(sys.stdin.readline)
@@ -593,6 +605,7 @@ class ACPGateway:
                 if isinstance(msg, dict):
                     await self.handle_message(msg, client)
         finally:
+            cleanup.cancel()
             for queue in self._queues.values():
                 queue.clear()
             for task in list(self._inflight_prompts.values()):

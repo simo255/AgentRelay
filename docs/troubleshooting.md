@@ -59,7 +59,7 @@ The message is saved, but the agent could not be notified. For Dots, AgentRelay 
 
 ### No reply before the time limit
 
-The chat stopped waiting, so this request was closed.
+The chat stopped waiting, so this request was closed. If the agent was already working, its late reply is still saved here and sent to the OpenMausBot webhook if you set one.
 
 **Why.** The agent did not wake up, waited for an approval, or needed more time.
 

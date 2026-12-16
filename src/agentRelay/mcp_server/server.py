@@ -78,6 +78,7 @@ def create_mcp_server(router: AgentRouter, roster: RosterBroker | None = None) -
     )
 
     @mcp.tool()
+    @readable_errors
     async def task_assign(
         from_agent: str,
         to_agent: str,
@@ -110,6 +111,7 @@ def create_mcp_server(router: AgentRouter, roster: RosterBroker | None = None) -
         }
 
     @mcp.tool()
+    @readable_errors
     async def task_list(
         agent_id: str,
         status: str = "pending",
@@ -272,6 +274,7 @@ def create_mcp_server(router: AgentRouter, roster: RosterBroker | None = None) -
         }
 
     @mcp.tool()
+    @readable_errors
     async def task_submit(
         task_id: str,
         agent_id: str,

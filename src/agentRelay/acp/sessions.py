@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from uuid import uuid4
@@ -27,11 +28,13 @@ class ACPSession:
     history: list[dict[str, str]] = field(default_factory=list)
     processed_request_keys: list[str] = field(default_factory=list)
     active_task_id: str | None = None
+    updated_at: float = field(default_factory=time.time)
 
     def append_turn(self, user_text: str, assistant_text: str) -> None:
         """Record a completed turn, bounded to MAX_HISTORY_TURNS pairs."""
         self.history.append({"role": "user", "text": user_text})
         self.history.append({"role": "assistant", "text": assistant_text})
+        self.updated_at = time.time()
         max_items = MAX_HISTORY_TURNS * 2
         if len(self.history) > max_items:
             self.history = self.history[-max_items:]
@@ -62,8 +65,9 @@ class ACPSession:
 class ACPSessionStore:
     """Disk-persisted ACP session store with atomic writes."""
 
-    def __init__(self, path: str | Path | None = None) -> None:
+    def __init__(self, path: str | Path | None = None, retention_days: int = 0) -> None:
         self._path = Path(path) if path else None
+        self._retention_sec = retention_days * 86400
         self.sessions: dict[str, ACPSession] = {}
         self._load()
         self._saved = {k: asdict(v) for k, v in self.sessions.items()}
@@ -94,12 +98,18 @@ class ACPSessionStore:
                     str(k) for k in item.get("processed_request_keys", [])
                 ],
                 active_task_id=item.get("active_task_id"),
+                updated_at=float(item.get("updated_at") or time.time()),
             )
 
     def save(self) -> None:
         """Persist sessions atomically to disk."""
         if not self._path:
             return
+        now = time.time()
+        cutoff = now - self._retention_sec if self._retention_sec else 0.0
+        for session in self.sessions.values():
+            if session.updated_at < cutoff:
+                session.history = []
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             # Multiple ACP processes may share the Linux VPS session store.
@@ -116,6 +126,11 @@ class ACPSessionStore:
                 for sid, row in current.items():
                     if self._saved.get(sid) != row:
                         disk[sid] = row
+                # Forget old messages but keep the session, so its chat can still be resumed.
+                for row in disk.values():
+                    # Files written before this field existed start counting now.
+                    if row.setdefault("updated_at", now) < cutoff:
+                        row["history"] = []
                 payload = {"sessions": list(disk.values())}
                 tmp = self._path.with_suffix(f".{uuid4().hex}.tmp")
                 with tmp.open("x", encoding="utf-8") as out:

@@ -99,8 +99,9 @@ def main(argv: list[str] | None = None) -> int:
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
     args, base_url, token = resolve_runtime_options(argv)
-    store = ACPSessionStore(path=args.sessions_path)
     env = _load_env_file(args.env_file) if args.env_file else {}
+    retention_days = int(os.environ.get("RETENTION_DAYS") or env.get("RETENTION_DAYS") or 90)
+    store = ACPSessionStore(path=args.sessions_path, retention_days=retention_days)
     bot_setting = BOT_ID_SETTINGS.get(args.target, "")
     gateway = ACPGateway(
         bot_id=os.getenv(bot_setting, env.get(bot_setting, "")) if bot_setting else "",

@@ -105,7 +105,7 @@ The dashboard says what happened, why, and what to do. The full list is in [docs
 - Each OAuth connection is tied to one agent. It cannot read or answer for another.
 - The only public data is a health check, OAuth discovery, and a counter with a random marker for Muse.
 - The OpenMausBot token stays in memory in the local gateway. It never reaches the server, logs or database.
-- Finished messages and events are deleted after 90 days. Change this with `RETENTION_DAYS`.
+- Finished messages and events are deleted after 90 days, and chat history 90 days after the last message. Change this with `RETENTION_DAYS`.
 - Messages and replies are stored in plain text in your SQLite file. Protect your server and backups.
 
 Dots and Muse receive instructions from messages. Their prompts forbid risky actions, but prompts are not a guarantee: keep approvals on in those apps for anything sensitive. To report a vulnerability, see [SECURITY.md](SECURITY.md).

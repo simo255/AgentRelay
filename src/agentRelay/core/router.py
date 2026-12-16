@@ -27,6 +27,9 @@ logger = logging.getLogger(__name__)
 # Delays before each new attempt, about 8 minutes in total. A Dots chat waits 15.
 WAKE_RETRY_DELAYS = (5.0, 30.0, 120.0, 300.0)
 
+# Marks a request whose chat gave up waiting. Only these accept a reply after being closed.
+CHAT_TIMEOUT = "Timed out: the chat stopped waiting"
+
 VALID_AGENT_IDS = {"mausbot", "dots", "duet", "gemini", "muse"}
 
 AGENT_ALIASES: dict[str, str] = {
@@ -300,13 +303,16 @@ class AgentRouter:
             if existing.to_agent == "dots" and await self.repository.needs_reread(task_id):
                 raise TaskRevised(existing)
 
+            late = existing.status == "failed" and existing.error_message == CHAT_TIMEOUT
+            allowed = {"queued", "dispatched", "in_progress"} | ({"failed"} if late else set())
             await self.repository.touch_agent(agent_id, status="online")
             updated = await self.repository.transition_task_status(
                 task_id=task_id,
-                allowed_from={"queued", "dispatched", "in_progress"},
+                allowed_from=allowed,
                 new_status=status,
                 result=result,
-                error_message=error_message,
+                # A late reply replaces the timeout.
+                error_message=error_message or "" if late else error_message,
             )
             if updated is None:
                 raise ValueError(f"Task '{task_id}' is already finalized")
@@ -322,8 +328,8 @@ class AgentRouter:
             },
         )
 
-        # Notify originating agent bridge unless suppressed (e.g. ACP gateway)
-        if updated.notify_origin and updated.from_agent != agent_id:
+        # The ACP gateway returns replies itself, except once its chat has stopped waiting.
+        if (updated.notify_origin or late) and updated.from_agent != agent_id:
             origin_bridge = self.bridges.get(updated.from_agent)
             if origin_bridge is not None:
                 try:
