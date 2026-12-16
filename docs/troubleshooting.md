@@ -124,7 +124,7 @@ Nothing has read the wake-up address in the last two minutes.
 
 ### The connection expires soon
 
-This agent will lose access to AgentRelay within three days.
+This agent will lose access to AgentRelay within seven days.
 
 **Why.** Connections last 30 days, then need your approval again.
 

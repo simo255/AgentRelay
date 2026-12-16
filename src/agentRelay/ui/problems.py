@@ -117,7 +117,7 @@ PROBLEMS: dict[str, Problem] = {
     ),
     "login_expiring": Problem(
         "The connection expires soon",
-        "This agent will lose access to AgentRelay within three days.",
+        "This agent will lose access to AgentRelay within seven days.",
         "Connections last 30 days, then need your approval again.",
         ("Reconnect AgentRelay in the agent's app and choose the same identity.",),
     ),

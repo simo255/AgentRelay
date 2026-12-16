@@ -1,0 +1,113 @@
+"""Tell the user in OpenMausBot about problems that otherwise only the dashboard shows."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from agentRelay.ui.monitor import exchange, login_issue, subscription_issue, task_events, utc
+from agentRelay.ui.problems import PROBLEMS
+
+logger = logging.getLogger(__name__)
+
+CHECK_EVERY_SEC = 60
+# Muse only checks its messages every 20 minutes.
+NO_REPLY_SEC = {"muse": 1500}
+DEFAULT_NO_REPLY_SEC = 600
+# A subscription can disappear for a moment while ChatGPT renews it.
+SUBSCRIPTION_GRACE_SEC = 600
+REMIND_SEC = 86400
+MAX_TASK_AGE = timedelta(days=1)
+
+
+@dataclass(frozen=True)
+class Alert:
+    key: str
+    problem: str
+    subject: str
+    task_id: str | None = None
+    # Seconds before the same alert may be sent again. None means never.
+    repeat_sec: int | None = None
+
+    def text(self) -> str:
+        item = PROBLEMS[self.problem]
+        steps = "\n".join(f"- {step}" for step in item.steps)
+        return f"{self.subject}: {item.title}\n{item.what}\n{steps}"
+
+
+class AlertMonitor:
+    def __init__(self, state: Any) -> None:
+        self.state = state
+        self._broken_since: dict[str, float] = {}
+
+    async def run(self) -> None:
+        while True:
+            try:
+                await self.check()
+            except Exception:
+                logger.exception("Alert check failed")
+            await asyncio.sleep(CHECK_EVERY_SEC)
+
+    async def check(self) -> None:
+        """Send every new problem in one message. A failed send is tried again at the next check."""
+        alerts = [a for a in await self._current() if await self._due(a)]
+        if not alerts:
+            return
+        text = "\n\n".join(alert.text() for alert in alerts)
+        if not await self.state.bridges["mausbot"].send_alert(text):
+            return
+        for alert in alerts:
+            await self.state.repository.log_event(
+                event_type="alert_sent",
+                source_agent="hub",
+                target_agent="mausbot",
+                payload_json={"key": alert.key, "problem": alert.problem, "task_id": alert.task_id},
+            )
+
+    async def _due(self, alert: Alert) -> bool:
+        sent = await self.state.repository.last_alert(alert.key)
+        if sent is None:
+            return True
+        return alert.repeat_sec is not None and (
+            datetime.now(UTC) - utc(sent)
+        ) >= timedelta(seconds=alert.repeat_sec)
+
+    async def _current(self) -> list[Alert]:
+        found = []
+        agents = await self.state.repository.list_agents()
+        names = {agent.id: agent.display_name for agent in agents}
+        for agent in agents:
+            issue, expires_at = login_issue(agent.id, self.state)
+            if issue:
+                # One alert a week before, one the day before and one when it has expired.
+                last_day = issue == "login_expiring" and expires_at - time.time() < 86400
+                key = f"{agent.id}:{issue}:{int(expires_at)}" + (":last-day" if last_day else "")
+                found.append(Alert(key, issue, agent.display_name))
+            if agent.id == "dots" and agent.last_seen_at:
+                issue = subscription_issue(self.state)
+                # Turning notifications off is a choice, not a problem.
+                if issue and issue != "notifications_off":
+                    since = self._broken_since.setdefault(agent.id, time.monotonic())
+                    if time.monotonic() - since >= SUBSCRIPTION_GRACE_SEC:
+                        found.append(Alert(
+                            f"dots:{issue}", issue, agent.display_name, repeat_sec=REMIND_SEC
+                        ))
+                else:
+                    self._broken_since.pop(agent.id, None)
+
+        now = datetime.now(UTC)
+        for task in await self.state.repository.list_tasks(status="pending", limit=100):
+            age = now - utc(task.created_at)
+            limit = NO_REPLY_SEC.get(task.to_agent, DEFAULT_NO_REPLY_SEC)
+            if not timedelta(seconds=limit) <= age <= MAX_TASK_AGE:
+                continue
+            events = task_events(task.id, await self.state.repository.events_for_window(task))
+            problem = exchange(task, events, now)["problem"]
+            if problem:
+                subject = f"{names.get(task.to_agent, task.to_agent)}, message “{task.title[:80]}”"
+                found.append(Alert(f"task:{task.id}", problem, subject, task.id))
+        return found

@@ -83,7 +83,7 @@ tests/
 
 ### `event_logs`
 - `id` (int, PK autoincrement)
-- `event_type` (str): `"task_created" | "agent_woken" | "task_completed" | "sync_error"`
+- `event_type` (str): `"task_created" | "agent_woken" | "task_completed" | "sync_error" | "alert_sent"`
 - `source_agent` (str)
 - `target_agent` (str, nullable)
 - `payload_json` (JSON)

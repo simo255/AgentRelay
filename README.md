@@ -14,6 +14,7 @@ AgentRelay is a small server you host yourself. It passes messages between OpenM
 - **Replies in the same chat.** No copy and paste between apps.
 - **Bots that help each other.** Dots and Muse can ask another OpenMausBot bot when you tell them to.
 - **A clear dashboard.** See every message, its reply, where the time went, and how to fix each problem.
+- **Alerts in your chat.** OpenMausBot tells you when a login expires soon, Dots can no longer wake up or a message gets no reply.
 - **Your data on your server.** SQLite storage, OAuth sign-in, no paid relay service.
 
 ## How it works

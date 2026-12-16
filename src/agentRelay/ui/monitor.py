@@ -11,7 +11,7 @@ from agentRelay.ui.problems import PROBLEMS, STATES
 
 SLOW_SEC = 120
 WATCH_SEC = 120
-EXPIRY_WARNING_SEC = 3 * 86400
+EXPIRY_WARNING_SEC = 7 * 86400
 FOLLOW_UPS = ("report on assignment", "downstream room requests have settled")
 # The ACP gateway cancels the task when its own deadline passes.
 DEADLINES = {"dots": 900, "muse": 1800, "duet": 180, "gemini": 180}
@@ -84,29 +84,47 @@ def exchange(task: Any, events: list, now: datetime) -> dict[str, Any]:
     }
 
 
+def login_issue(agent_id: str, state: Any) -> tuple[str | None, float]:
+    """Return the OAuth problem of an agent, if any, and when its newest login expires."""
+    expiry = max((t.expires_at for t in state.auth_manager.access_tokens.values()
+                  if t.agent_id == agent_id), default=0.0)
+    if not expiry:
+        return None, expiry
+    left = expiry - time.time()
+    if left <= 0:
+        return "login_expired", expiry
+    return ("login_expiring" if left < EXPIRY_WARNING_SEC else None), expiry
+
+
+def subscription_issue(state: Any) -> str | None:
+    """Return why Dots cannot be woken, if it cannot."""
+    bridge = state.bridges["dots"]
+    manager = bridge.event_manager
+    subs = [s for s in manager.subscriptions.values()
+            if s.to_agent in {"dots", "*"} and s.event_name == "task.assigned"]
+    if not bridge.mcp_events_enabled:
+        return "notifications_off"
+    if not manager.event_webhook_url:
+        if not subs:
+            return "no_subscription"
+        if not any(_current(s.refresh_before) for s in subs):
+            return "subscription_expired"
+    return None
+
+
 def agent_issue(agent_id: str, state: Any, has_traffic: bool) -> str | None:
     """Return the first connection problem of an agent, most blocking first."""
-    expiry = [t.expires_at for t in state.auth_manager.access_tokens.values()
-              if t.agent_id == agent_id]
-    if expiry and max(expiry) <= time.time():
-        return "login_expired"
-    if agent_id == "dots":
-        bridge = state.bridges["dots"]
-        manager = bridge.event_manager
-        subs = [s for s in manager.subscriptions.values()
-                if s.to_agent in {"dots", "*"} and s.event_name == "task.assigned"]
-        if not bridge.mcp_events_enabled:
-            return "notifications_off"
-        if not manager.event_webhook_url:
-            if not subs:
-                return "no_subscription"
-            if not any(_current(s.refresh_before) for s in subs):
-                return "subscription_expired"
+    login, _ = login_issue(agent_id, state)
+    if login == "login_expired":
+        return login
+    if agent_id == "dots" and (issue := subscription_issue(state)):
+        return issue
+    # Muse often sleeps, which must not hide a login about to expire.
+    if login:
+        return login
     if agent_id == "muse" and (state.settings.muse_bot_id or has_traffic):
         if time.monotonic() - getattr(state, "muse_polled_at", state.started_at) > WATCH_SEC:
             return "watch_stopped"
-    if expiry and max(expiry) - time.time() < EXPIRY_WARNING_SEC:
-        return "login_expiring"
     return None
 
 

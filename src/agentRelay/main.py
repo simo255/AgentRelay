@@ -13,6 +13,7 @@ from fastapi.responses import RedirectResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from agentRelay.acp.roster import RosterBroker
+from agentRelay.alerts import AlertMonitor
 from agentRelay.api.routes_tasks import router as tasks_router
 from agentRelay.api.routes_wake import router as wake_router
 from agentRelay.auth import (
@@ -96,18 +97,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await init_db(engine, session_factory)
-        cleanup = (
-            asyncio.create_task(purge_daily(repository, cfg.retention_days))
-            if cfg.retention_days
-            else None
-        )
+        jobs = []
+        if cfg.retention_days:
+            jobs.append(asyncio.create_task(purge_daily(repository, cfg.retention_days)))
+        if cfg.alerts_enabled and cfg.mausbot_webhook_url:
+            jobs.append(asyncio.create_task(AlertMonitor(app.state).run()))
         async with mcp_bundle.server.session_manager.run(), roster.listen(cfg.zoudot_socket):
             try:
                 yield
             finally:
-                if cleanup:
-                    cleanup.cancel()
-                    await asyncio.gather(cleanup, return_exceptions=True)
+                for job in jobs:
+                    job.cancel()
+                await asyncio.gather(*jobs, return_exceptions=True)
                 await agent_router.close()
                 await engine.dispose()
 

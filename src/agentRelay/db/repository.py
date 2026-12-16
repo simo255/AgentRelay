@@ -1,6 +1,6 @@
 """Async CRUD repository for AgentRelay."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
@@ -291,6 +291,16 @@ class AgentRelayRepository:
             await session.commit()
             await session.refresh(row)
             return EventLogRead.model_validate(row)
+
+    async def last_alert(self, key: str) -> datetime | None:
+        """Return when this alert was last sent."""
+        async with self._session_factory() as session:
+            return await session.scalar(
+                select(func.max(EventLog.created_at)).where(
+                    EventLog.event_type == "alert_sent",
+                    EventLog.payload_json["key"].as_string() == key,
+                )
+            )
 
     async def events_for_window(self, task: TaskRead) -> list[EventLogRead]:
         """Return the events recorded while a task was open."""

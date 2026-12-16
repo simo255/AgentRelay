@@ -154,5 +154,13 @@ class MausBotBridge(BaseAgentBridge):
                 "Failed to notify MausBot webhook on completion: %s", hide_hook(str(exc))
             )
 
+    async def send_alert(self, text: str) -> bool:
+        """Show a problem to the user. Return False if it was not delivered."""
+        try:
+            return await self._post_webhook({"event": "alert", "message": text})
+        except httpx.HTTPError as exc:
+            logger.warning("Failed to send an alert to MausBot: %s", hide_hook(str(exc)))
+            return False
+
     async def healthcheck(self) -> bool:
         return bool(self.webhook_url or self.mcp_url)

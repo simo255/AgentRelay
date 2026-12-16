@@ -37,6 +37,8 @@ class Settings(BaseSettings):
     mausbot_webhook_url: str = ""
     mausbot_webhook_secret: str = ""
     mausbot_timeout_sec: float = 15.0
+    # Send problems to the webhook above. Each alert starts one bot turn.
+    alerts_enabled: bool = True
 
     # OpenAI Dots
     dots_mcp_events_enabled: bool = True
