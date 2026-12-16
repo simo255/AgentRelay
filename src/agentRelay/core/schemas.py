@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 AgentId = Literal["mausbot", "dots", "duet", "gemini", "muse"]
 ConnectionMode = Literal["mcp_push", "mcp_pull", "local_hub"]
-AgentStatus = Literal["online", "idle", "offline"]
+AgentStatus = Literal["active", "ready", "asleep", "disconnected"]
 TaskStatus = Literal["queued", "dispatched", "in_progress", "completed", "failed"]
 EventType = Literal[
     "task_created",
@@ -100,7 +100,7 @@ class AgentSummary(BaseModel):
     id: str
     display_name: str
     connection_mode: str
-    status: str
+    status: AgentStatus
     last_seen_at: datetime | None = None
     pending_tasks: int = 0
 

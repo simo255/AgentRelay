@@ -63,7 +63,8 @@ tests/
 - `id` (str, PK): `"mausbot" | "dots" | "duet" | "gemini" | "muse"`
 - `display_name` (str)
 - `connection_mode` (str): `"mcp_push" | "mcp_pull" | "local_hub"`
-- `status` (str): `"online" | "idle" | "offline"`
+- `status` (str): unused. The API returns `"active" | "ready" | "asleep" | "disconnected"`, deduced
+  from the login, the last activity and the wake-up signal
 - `last_seen_at` (datetime)
 - `metadata_json` (JSON)
 

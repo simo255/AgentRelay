@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from agentRelay.ui.problems import PROBLEMS, STATES
+from agentRelay.ui.problems import AGENT_STATES, PROBLEMS, STATES
 from agentRelay.ui.setup_guide import guides
 
 BASE = "https://relay.example.com"
@@ -27,10 +27,15 @@ def setup() -> str:
     return NOTE + "\n".join(out)
 
 
+def _table(title: str, states: dict[str, tuple[str, str]]) -> str:
+    rows = "".join(f"\n| {name} | {text} |" for name, text in states.values())
+    return f"## {title}\n\n| Status | Meaning |\n| :--- | :--- |{rows}\n"
+
+
 def troubleshooting() -> str:
     out = ["# Troubleshooting\n\nThe dashboard shows these explanations next to each problem.\n",
-           "## What each status means\n\n| Status | Meaning |\n| :--- | :--- |"]
-    out[-1] += "".join(f"\n| {name} | {text} |" for name, text in STATES.values()) + "\n"
+           _table("What each agent status means", AGENT_STATES),
+           _table("What each message status means", STATES)]
     out.append("## Problems and fixes\n")
     for item in PROBLEMS.values():
         steps = "\n".join(f"{n}. {step}" for n, step in enumerate(item.steps, 1))

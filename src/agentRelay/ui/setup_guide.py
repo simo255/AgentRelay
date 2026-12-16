@@ -79,7 +79,7 @@ def guides(base: str) -> list[Guide]:
                 Step("Avoid repeated approvals", "Optional. Type this in the Dots chat yourself: "
                      "Dots does not trust permissions that arrive inside a task.", DOTS_RULE),
             ),
-            "Dots shows as Ready at the top of Exchanges.",
+            "Dots shows as Active or Ready at the top of Exchanges, with no problem listed.",
         ),
         Guide(
             "muse", "Meta Muse",
@@ -94,7 +94,7 @@ def guides(base: str) -> list[Guide]:
                      "the checks less than 30 minutes apart: a chat stops waiting after that.",
                      MUSE_PROMPT.format(wake=f"{base}/wake/muse")),
             ),
-            "Muse shows as Ready at the top of Exchanges within a minute.",
+            "Muse shows as Active or Ready at the top of Exchanges, with no problem listed.",
         ),
         Guide(
             "openmausbot", "OpenMausBot",

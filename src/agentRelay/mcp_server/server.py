@@ -309,7 +309,11 @@ def create_mcp_server(router: AgentRouter, roster: RosterBroker | None = None) -
 
     @mcp.tool()
     async def hub_status() -> dict[str, Any]:
-        """Return all agents, their last_seen_at, and pending task counts."""
+        """Return all agents, their status, last_seen_at, and pending task counts.
+
+        Status: 'active' contacted AgentRelay in the last 5 minutes, 'ready' can be woken now,
+        'asleep' reads messages at its next check, 'disconnected' must be reconnected by the user.
+        """
         status_obj = await router.get_hub_status()
         return status_obj.model_dump(mode="json")
 

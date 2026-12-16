@@ -36,6 +36,7 @@ from agentRelay.mcp_server.server import (
     build_streamable_http_app,
     create_mcp_server,
 )
+from agentRelay.ui.monitor import agent_status
 from agentRelay.ui.routes_ui import router as ui_router
 
 logger = logging.getLogger(__name__)
@@ -132,6 +133,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.mcp_event_manager = mcp_event_manager
     app.state.bridges = bridges
     app.state.router = agent_router
+    agent_router.agent_status = lambda agent: agent_status(agent, app.state)
     app.state.mcp_bundle = mcp_bundle
 
     @app.get("/", include_in_schema=False, dependencies=[Depends(require_ui_auth)])

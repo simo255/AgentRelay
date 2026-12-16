@@ -5,10 +5,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from agentRelay.core.event_bus import EventBus
 from agentRelay.core.schemas import (
+    AgentRead,
+    AgentStatus,
     AgentSummary,
     BusEvent,
     DispatchResult,
@@ -81,6 +84,8 @@ class AgentRouter:
         self.wake_retry_delays = WAKE_RETRY_DELAYS
         self._unread_retries: set[str] = set()
         self._retry_jobs: set[asyncio.Task[None]] = set()
+        # Set by the application, which knows the logins and wake-up signals.
+        self.agent_status: Callable[[AgentRead], AgentStatus] = lambda _: "asleep"
 
     def _get_task_lock(self, task_id: str) -> asyncio.Lock:
         lock = self._task_locks.get(task_id)
@@ -99,6 +104,14 @@ class AgentRouter:
             raise PermissionError(
                 f"Credential bound to '{caller_principal.agent_id}' cannot act as '{agent_id}'"
             )
+
+    async def _mark_seen(self, agent_id: str, principal: AuthenticatedPrincipal | None) -> None:
+        """Record activity of the agent itself, not of someone acting in its name.
+
+        OpenMausBot has no identity of its own: its gateway uses the admin token.
+        """
+        if principal and (principal.agent_id == agent_id or agent_id == "mausbot"):
+            await self.repository.touch_agent(agent_id)
 
     def register_bridge(self, bridge: BaseAgentBridge) -> None:
         """Register or replace an agent bridge."""
@@ -151,7 +164,7 @@ class AgentRouter:
         from_agent = self._normalize_agent(from_agent)
         to_agent = self._normalize_agent(to_agent)
         self._enforce_caller_identity(from_agent, caller_principal)
-        await self.repository.touch_agent(from_agent, status="online")
+        await self._mark_seen(from_agent, caller_principal)
 
         task = await self.repository.create_task(
             from_agent=from_agent,
@@ -262,7 +275,7 @@ class AgentRouter:
         """List tasks for an agent, or with status='sent' its own latest requests."""
         agent_id = self._normalize_agent(agent_id)
         self._enforce_caller_identity(agent_id, caller_principal)
-        await self.repository.touch_agent(agent_id, status="online")
+        await self._mark_seen(agent_id, caller_principal)
         if status == "sent":
             tasks = await self.repository.list_tasks(from_agent=agent_id, limit=10)
         else:
@@ -305,7 +318,7 @@ class AgentRouter:
 
             late = existing.status == "failed" and existing.error_message == CHAT_TIMEOUT
             allowed = {"queued", "dispatched", "in_progress"} | ({"failed"} if late else set())
-            await self.repository.touch_agent(agent_id, status="online")
+            await self._mark_seen(agent_id, caller_principal)
             updated = await self.repository.transition_task_status(
                 task_id=task_id,
                 allowed_from=allowed,
@@ -416,7 +429,7 @@ class AgentRouter:
                 id=agent.id,
                 display_name=agent.display_name,
                 connection_mode=agent.connection_mode,
-                status=agent.status,
+                status=self.agent_status(agent),
                 last_seen_at=agent.last_seen_at,
                 pending_tasks=pending_counts.get(agent.id, 0),
             )

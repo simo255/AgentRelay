@@ -37,7 +37,9 @@
 
 <main data-page="help" class="page" hidden>
 <h1>Help</h1>
-<h2>What each status means</h2>
+<h2>What each agent status means</h2>
+<dl class="states">{% for name,text in agent_states.values() %}<dt>{{ name }}</dt><dd>{{ text }}</dd>{% endfor %}</dl>
+<h2>What each message status means</h2>
 <dl class="states">{% for key,value in states.items() %}<dt>{{ state(key, states) }}</dt><dd>{{ value[1] }}</dd>{% endfor %}</dl>
 <h2>Every problem and its fix</h2>
 {% for key,p in problems.items() %}<details class="problem" id="help-{{ key }}"><summary>{{ p.title }}</summary>{{ fix(p) }}</details>{% endfor %}

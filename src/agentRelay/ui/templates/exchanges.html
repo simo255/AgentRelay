@@ -2,9 +2,9 @@
 <div id="exchanges" data-active="{{ active }}">
 <section class="line" aria-label="Agents">
 {% for c in cards if c.seen %}{% set a=c.agent %}
-<button data-agent="{{ a.id }}" aria-pressed="false" class="{{ 'bad' if c.issue }}">
+<button data-agent="{{ a.id }}" aria-pressed="false" class="{{ a.status }}">
 <b>{{ a.display_name }}</b>
-<span>{{ 'Needs attention' if c.issue else 'Ready' }}</span>
+<span title="{{ agent_states[a.status][1] }}">{{ agent_states[a.status][0] }}</span>
 <small>{% if a.last_seen_at %}Last active {{ stamp(a.last_seen_at,'ago') }}{% else %}No activity yet{% endif %}</small>
 </button>
 {% endfor %}

@@ -53,7 +53,8 @@ body:has(main[data-page=x]:not([hidden])){height:100vh}
 .line button:focus-visible{outline-offset:-2px}
 .line span{color:var(--good);font-size:13px;text-align:right}
 .line span::before{content:"● ";font-size:9px;vertical-align:2px}
-.line .bad span{color:var(--bad)}.line .bad span::before{content:"! ";font-size:inherit;font-weight:700;vertical-align:0}
+.line .asleep span{color:var(--soft)}.line .asleep span::before{content:"○ "}
+.line .disconnected span{color:var(--bad)}.line .disconnected span::before{content:"! ";font-size:inherit;font-weight:700;vertical-align:0}
 .line small{color:var(--soft);font-size:13px;grid-column:1/-1}
 
 .problem{background:var(--bad-bg);border:1px solid var(--bad-line);border-radius:6px;padding:12px 14px;margin-top:10px}

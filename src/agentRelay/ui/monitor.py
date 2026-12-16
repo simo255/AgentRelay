@@ -7,10 +7,12 @@ from datetime import UTC, datetime
 from statistics import median
 from typing import Any
 
-from agentRelay.ui.problems import PROBLEMS, STATES
+from agentRelay.core.schemas import AgentRead, AgentStatus
+from agentRelay.ui.problems import AGENT_STATES, PROBLEMS, STATES
 
 SLOW_SEC = 120
 WATCH_SEC = 120
+ACTIVE_SEC = 300
 EXPIRY_WARNING_SEC = 7 * 86400
 FOLLOW_UPS = ("report on assignment", "downstream room requests have settled")
 # The ACP gateway cancels the task when its own deadline passes.
@@ -112,6 +114,33 @@ def subscription_issue(state: Any) -> str | None:
     return None
 
 
+def muse_watching(state: Any) -> bool:
+    return time.monotonic() - getattr(state, "muse_polled_at", state.started_at) <= WATCH_SEC
+
+
+def agent_status(agent: AgentRead, state: Any) -> AgentStatus:
+    """Deduce what an agent can do now. Cloud agents never say whether they are running."""
+    login, expiry = login_issue(agent.id, state)
+    if login == "login_expired":
+        return "disconnected"
+    seen = agent.last_seen_at
+    if seen and (datetime.now(UTC) - utc(seen)).total_seconds() < ACTIVE_SEC:
+        return "active"
+    if agent.id == "mausbot" and (
+        state.bridges["mausbot"].webhook_url or state.bridges["mausbot"].mcp_url
+    ):
+        return "ready"
+    if not seen and not expiry:
+        return "disconnected"
+    if agent.id == "dots":
+        issue = subscription_issue(state)
+        if issue != "notifications_off":
+            return "disconnected" if issue else "ready"
+    if agent.id == "muse" and muse_watching(state):
+        return "ready"
+    return "asleep"
+
+
 def agent_issue(agent_id: str, state: Any, has_traffic: bool) -> str | None:
     """Return the first connection problem of an agent, most blocking first."""
     login, _ = login_issue(agent_id, state)
@@ -123,7 +152,7 @@ def agent_issue(agent_id: str, state: Any, has_traffic: bool) -> str | None:
     if login:
         return login
     if agent_id == "muse" and (state.settings.muse_bot_id or has_traffic):
-        if time.monotonic() - getattr(state, "muse_polled_at", state.started_at) > WATCH_SEC:
+        if not muse_watching(state):
             return "watch_stopped"
     return None
 
@@ -163,7 +192,7 @@ async def overview(state: Any) -> dict[str, Any]:
     times = [r["total"] for r in rows if r["state"] == "answered"][:20]
     return {
         "rows": rows, "cards": cards, "names": {a.id: a.display_name for a in agents},
-        "problems": PROBLEMS, "states": STATES,
+        "problems": PROBLEMS, "states": STATES, "agent_states": AGENT_STATES,
         "active": sum(r["active"] for r in rows),
         "broken": sum(bool(r["problem"]) for r in rows),
         "median": median(times) if times else None, "sample": len(times),
