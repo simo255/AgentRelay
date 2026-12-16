@@ -39,6 +39,7 @@ class DotsBridge(BaseAgentBridge):
         self.event_manager = event_manager
         self.live_scope: Callable[[str], str | None] | None = None
         self.mcp_events_enabled = mcp_events_enabled
+        self.retry_wake = mcp_events_enabled
 
     async def wake(self, task: TaskRead) -> DispatchResult:
         if self.mcp_events_enabled and self.event_manager.has_active_session:

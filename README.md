@@ -49,7 +49,7 @@ sequenceDiagram
 | Agent | How it wakes up | Own bot in OpenMausBot |
 | :--- | :--- | :--- |
 | OpenAI Dots | Push (MCP Events) | Yes |
-| Meta Muse | Checks a small public address | Yes |
+| Meta Muse | Checks a small public address, plus a check every 20 minutes | Yes |
 | OpenMausBot | Incoming webhook | It is the home of your bots |
 | Claude Duet, Gemini | You ask it to check its tasks | Experimental |
 
@@ -93,6 +93,8 @@ The **Setup** page of the dashboard shows the steps with your own address filled
 2. [Meta Muse](docs/setup.md#meta-muse)
 3. [OpenMausBot](docs/setup.md#openmausbot)
 
+**About Muse:** its computer sleeps when idle, which stops the watch. The [Muse prompt](docs/setup.md#3-start-the-watch) therefore also asks for a scheduled check every 20 minutes, from 07:00 to 23:00. A reply can take that long, and a message sent outside those hours can expire after 30 minutes.
+
 ## Something is not working
 
 The dashboard says what happened, why, and what to do. The full list is in [docs/troubleshooting.md](docs/troubleshooting.md). The most common cause is an agent waiting for your approval in its own app.
@@ -103,6 +105,7 @@ The dashboard says what happened, why, and what to do. The full list is in [docs
 - Each OAuth connection is tied to one agent. It cannot read or answer for another.
 - The only public data is a health check, OAuth discovery, and a counter with a random marker for Muse.
 - The OpenMausBot token stays in memory in the local gateway. It never reaches the server, logs or database.
+- Finished messages and events are deleted after 90 days. Change this with `RETENTION_DAYS`.
 - Messages and replies are stored in plain text in your SQLite file. Protect your server and backups.
 
 Dots and Muse receive instructions from messages. Their prompts forbid risky actions, but prompts are not a guarantee: keep approvals on in those apps for anything sensitive. To report a vulnerability, see [SECURITY.md](SECURITY.md).

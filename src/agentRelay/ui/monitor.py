@@ -14,7 +14,7 @@ WATCH_SEC = 120
 EXPIRY_WARNING_SEC = 3 * 86400
 FOLLOW_UPS = ("report on assignment", "downstream room requests have settled")
 # The ACP gateway cancels the task when its own deadline passes.
-DEADLINES = {"dots": 900, "muse": 900, "duet": 180, "gemini": 180}
+DEADLINES = {"dots": 900, "muse": 1800, "duet": 180, "gemini": 180}
 
 
 def utc(value: datetime) -> datetime:

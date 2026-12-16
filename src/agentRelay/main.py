@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -34,6 +36,21 @@ from agentRelay.mcp_server.server import (
     create_mcp_server,
 )
 from agentRelay.ui.routes_ui import router as ui_router
+
+logger = logging.getLogger(__name__)
+PURGE_EVERY_SEC = 86400
+
+
+async def purge_daily(repository: AgentRelayRepository, days: int) -> None:
+    """Delete old data at startup, then once a day."""
+    while True:
+        try:
+            tasks, events = await repository.purge(days)
+            if tasks or events:
+                logger.info("Deleted %s tasks and %s events over %s days old", tasks, events, days)
+        except Exception:
+            logger.exception("Cleanup of old data failed")
+        await asyncio.sleep(PURGE_EVERY_SEC)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -79,10 +96,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await init_db(engine, session_factory)
+        cleanup = (
+            asyncio.create_task(purge_daily(repository, cfg.retention_days))
+            if cfg.retention_days
+            else None
+        )
         async with mcp_bundle.server.session_manager.run(), roster.listen(cfg.zoudot_socket):
             try:
                 yield
             finally:
+                if cleanup:
+                    cleanup.cancel()
+                    await asyncio.gather(cleanup, return_exceptions=True)
+                await agent_router.close()
                 await engine.dispose()
 
     app = FastAPI(

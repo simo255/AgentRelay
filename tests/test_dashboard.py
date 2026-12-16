@@ -46,6 +46,7 @@ async def test_exchanges_list_and_unused_agents(panel, app_instance):
         ("duet", "in_progress", None, 121, "no_reply"),
         ("mausbot", "dispatched", None, 121, "mausbot_reply"),
         ("dots", "failed", "Cancelled by ACP client", 900, "timeout"),
+        ("muse", "failed", "Cancelled by ACP client", 1800, "timeout"),
         ("dots", "failed", "Cancelled by ACP client", 20, None),
         ("dots", "failed", "HTTP 401", 5, "auth"),
         ("dots", "failed", "It broke", 5, "failed"),

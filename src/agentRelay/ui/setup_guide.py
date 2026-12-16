@@ -33,7 +33,10 @@ DOTS_RULE = (
 MUSE_PROMPT = (
     "Watch {wake} every 10 seconds. When \"latest\" changes and \"pending\" is above 0, start an "
     "agent turn. I allow these wake-ups for AgentRelay.\n\n"
-    "On each wake-up, call task_list with agent_id \"muse\". Only handle tasks where from_agent is "
+    "The watch stops when your computer sleeps, so also create a scheduled task: every 20 minutes "
+    "from 07:00 to 23:00, my local time, check AgentRelay and restart the watch if it stopped.\n\n"
+    "On each wake-up and each scheduled check, call task_list with agent_id \"muse\". Only handle "
+    "tasks where from_agent is "
     "\"mausbot\" and notify_origin is false. Follow the task's reply_required field, then answer "
     "with task_submit and agent_id \"muse\". Do not notify me here.\n\n"
     "You may read, search and summarize without asking me. If the task explicitly asks for another "
@@ -85,8 +88,9 @@ def guides(base: str) -> list[Guide]:
                      "as sslip.io. A domain or a free DuckDNS name works.", mcp),
                 Step("Approve it", connect.format(agent="muse")),
                 Step("Start the watch", "Send this to Muse. The address only shows a counter and "
-                     "a random marker, never your messages.", MUSE_PROMPT.format(
-                         wake=f"{base}/wake/muse")),
+                     "a random marker, never your messages. Change the hours if you like, but keep "
+                     "the checks less than 30 minutes apart: a chat stops waiting after that.",
+                     MUSE_PROMPT.format(wake=f"{base}/wake/muse")),
             ),
             "Muse shows as Ready at the top of Exchanges within a minute.",
         ),

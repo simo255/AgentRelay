@@ -49,7 +49,7 @@ OpenMausBot received the message, but AgentRelay has no result after two minutes
 
 ### The wake-up did not reach the agent
 
-The message is saved, but the agent could not be notified.
+The message is saved, but the agent could not be notified. For Dots, AgentRelay tries again for about 8 minutes.
 
 **Why.** There is no active subscription, or the webhook address is missing or unreachable.
 
@@ -65,7 +65,7 @@ The chat stopped waiting, so this request was closed.
 
 1. Open the agent's own app and check for an approval request.
 2. Check whether the work was done anyway before sending it again.
-3. For long work, raise ACP_TIMEOUT_SEC. The default is 900 seconds for Dots and Muse.
+3. For long work, raise ACP_TIMEOUT_SEC. Default: 900 seconds for Dots, 1800 for Muse.
 
 ### Access was refused
 
@@ -116,7 +116,7 @@ Dots may stop waking up for new messages.
 
 Nothing has read the wake-up address in the last two minutes.
 
-**Why.** The watch in Muse was stopped, never created, or cannot reach this server.
+**Why.** Muse's computer sleeps when idle. This is normal between two scheduled checks. Otherwise, the watch was stopped, never created, or cannot reach this server.
 
 1. Ask Muse: “Is my AgentRelay watch still running?”
 2. If not, send it the watch prompt from the Setup page.

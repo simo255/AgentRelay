@@ -19,7 +19,6 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
-from uuid import uuid4
 
 import httpx
 
@@ -350,7 +349,8 @@ class MCPEventManager:
             if sub.event_name == "task.assigned" and sub.to_agent in {agent_id, "*"}
         ]
         if matching:
-            event_id = f"evt_{uuid4().hex}"
+            # Same ID on every attempt, so a receiver can ignore one it already got.
+            event_id = f"evt_{task_id.replace('-', '')}"
             now_iso = (
                 datetime.now(UTC)
                 .replace(microsecond=0)

@@ -24,6 +24,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Delays before each new attempt, about 8 minutes in total. A Dots chat waits 15.
+WAKE_RETRY_DELAYS = (5.0, 30.0, 120.0, 300.0)
+
 VALID_AGENT_IDS = {"mausbot", "dots", "duet", "gemini", "muse"}
 
 AGENT_ALIASES: dict[str, str] = {
@@ -72,6 +75,9 @@ class AgentRouter:
         self.event_bus = event_bus
         self.bridges: dict[str, BaseAgentBridge] = bridges or {}
         self._task_locks: dict[str, asyncio.Lock] = {}
+        self.wake_retry_delays = WAKE_RETRY_DELAYS
+        self._unread_retries: set[str] = set()
+        self._retry_jobs: set[asyncio.Task[None]] = set()
 
     def _get_task_lock(self, task_id: str) -> asyncio.Lock:
         lock = self._task_locks.get(task_id)
@@ -172,7 +178,45 @@ class AgentRouter:
         return task, dispatch_result
 
     async def dispatch(self, task: TaskRead) -> DispatchResult:
-        """Dispatch a task through the target agent's bridge."""
+        """Dispatch a task through its bridge, and retry later if the wake-up failed."""
+        result = await self._wake(task)
+        bridge = self.bridges.get(task.to_agent)
+        if (
+            bridge is not None
+            and bridge.retry_wake
+            and not result.delivered
+            and task.id not in self._unread_retries
+        ):
+            self._unread_retries.add(task.id)
+            job = asyncio.create_task(self._retry_wake(task.id))
+            self._retry_jobs.add(job)
+            job.add_done_callback(self._retry_jobs.discard)
+        return result
+
+    async def _retry_wake(self, task_id: str) -> None:
+        """Stop as soon as the agent is woken, reads its tasks, or the task is closed."""
+        try:
+            for delay in self.wake_retry_delays:
+                await asyncio.sleep(delay)
+                task = await self.repository.get_task(task_id)
+                if task_id not in self._unread_retries or task is None or task.status != "queued":
+                    return
+                if (await self._wake(task)).delivered:
+                    return
+            logger.warning("Gave up waking the agent for task %s", task_id)
+        except Exception:
+            logger.exception("Wake-up retry failed for task %s", task_id)
+        finally:
+            self._unread_retries.discard(task_id)
+
+    async def close(self) -> None:
+        """Stop pending wake-up retries."""
+        jobs = list(self._retry_jobs)
+        for job in jobs:
+            job.cancel()
+        await asyncio.gather(*jobs, return_exceptions=True)
+
+    async def _wake(self, task: TaskRead) -> DispatchResult:
         bridge = self.bridges.get(task.to_agent)
         if bridge is None:
             return DispatchResult(
@@ -220,6 +264,7 @@ class AgentRouter:
             tasks = await self.repository.list_tasks(from_agent=agent_id, limit=10)
         else:
             tasks = await self.repository.list_tasks(agent_id=agent_id, status=status)
+            self._unread_retries.difference_update(task.id for task in tasks)
         return [{"task": task.model_dump(mode="json")} for task in tasks]
 
     async def steer_task(self, task_id: str, text: str) -> bool:

@@ -4,7 +4,7 @@ from datetime import timedelta
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from agentRelay.core.schemas import AgentRead, EventLogRead, TaskRead
@@ -300,6 +300,28 @@ class AgentRelayRepository:
                 stmt = stmt.where(EventLog.created_at <= task.updated_at + timedelta(minutes=1))
             rows = (await session.execute(stmt.order_by(EventLog.id).limit(2000))).scalars().all()
             return [EventLogRead.model_validate(row) for row in rows]
+
+    async def purge(self, older_than_days: int) -> tuple[int, int]:
+        """Delete old finished tasks and old events. Open tasks are always kept."""
+        cutoff = utc_now() - timedelta(days=older_than_days)
+        old = (Task.status.in_(["completed", "failed"]), Task.updated_at < cutoff)
+        async with self._session_factory() as session:
+            await session.execute(
+                update(Task)
+                .where(Task.parent_task_id.in_(select(Task.id).where(*old)))
+                .values(parent_task_id=None, updated_at=Task.updated_at)
+                .execution_options(synchronize_session=False)
+            )
+            tasks = await session.execute(
+                delete(Task).where(*old).execution_options(synchronize_session=False)
+            )
+            events = await session.execute(
+                delete(EventLog)
+                .where(EventLog.created_at < cutoff)
+                .execution_options(synchronize_session=False)
+            )
+            await session.commit()
+            return tasks.rowcount, events.rowcount
 
     async def list_events(self, limit: int = 50) -> list[EventLogRead]:
         """Return recent event logs in reverse chronological order."""

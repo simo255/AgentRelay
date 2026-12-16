@@ -44,7 +44,8 @@ PROBLEMS: dict[str, Problem] = {
     ),
     "delivery": Problem(
         "The wake-up did not reach the agent",
-        "The message is saved, but the agent could not be notified.",
+        "The message is saved, but the agent could not be notified. For Dots, AgentRelay tries "
+        "again for about 8 minutes.",
         "There is no active subscription, or the webhook address is missing or unreachable.",
         (
             "Check the agent in the list at the top for a connection problem.",
@@ -59,7 +60,7 @@ PROBLEMS: dict[str, Problem] = {
         (
             "Open the agent's own app and check for an approval request.",
             "Check whether the work was done anyway before sending it again.",
-            "For long work, raise ACP_TIMEOUT_SEC. The default is 900 seconds for Dots and Muse.",
+            "For long work, raise ACP_TIMEOUT_SEC. Default: 900 seconds for Dots, 1800 for Muse.",
         ),
     ),
     "auth": Problem(
@@ -105,7 +106,8 @@ PROBLEMS: dict[str, Problem] = {
     "watch_stopped": Problem(
         "Muse is not watching for messages",
         "Nothing has read the wake-up address in the last two minutes.",
-        "The watch in Muse was stopped, never created, or cannot reach this server.",
+        "Muse's computer sleeps when idle. This is normal between two scheduled checks. Otherwise, "
+        "the watch was stopped, never created, or cannot reach this server.",
         (
             "Ask Muse: “Is my AgentRelay watch still running?”",
             "If not, send it the watch prompt from the Setup page.",

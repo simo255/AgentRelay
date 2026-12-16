@@ -16,6 +16,33 @@ def _get_router(request: Request) -> AgentRouter:
     return request.app.state.router
 
 
+async def _readable_task(
+    task_id: str,
+    principal: AuthenticatedPrincipal = Depends(require_api_principal),
+    agent_router: AgentRouter = Depends(_get_router),
+) -> TaskRead:
+    """Load a task for its sender, its recipient or the admin token.
+
+    Others get the same answer as for a missing task, so they cannot test which IDs exist.
+    """
+    task = await agent_router.repository.get_task(task_id)
+    if task is None or not (
+        principal.is_admin or principal.agent_id in {task.from_agent, task.to_agent}
+    ):
+        raise HTTPException(status_code=404, detail="Task not found")
+    return task
+
+
+async def _sent_task(
+    task: TaskRead = Depends(_readable_task),
+    principal: AuthenticatedPrincipal = Depends(require_api_principal),
+) -> TaskRead:
+    """Load a task that only its sender or the admin token may control."""
+    if not principal.is_admin and principal.agent_id != task.from_agent:
+        raise HTTPException(status_code=403, detail="Only the sender can do this")
+    return task
+
+
 @router.get("/status", response_model=HubStatusRead)
 async def get_status(agent_router: AgentRouter = Depends(_get_router)) -> HubStatusRead:
     return await agent_router.get_hub_status()
@@ -26,21 +53,19 @@ async def list_tasks(
     agent_id: str | None = None,
     status: str | None = None,
     limit: int = 50,
+    principal: AuthenticatedPrincipal = Depends(require_api_principal),
     agent_router: AgentRouter = Depends(_get_router),
 ) -> list[TaskRead]:
     return await agent_router.repository.list_tasks(
-        agent_id=agent_id, status=status, limit=limit
+        agent_id=agent_id,
+        status=status,
+        limit=limit,
+        participant=None if principal.is_admin else principal.agent_id,
     )
 
 
 @router.get("/tasks/{task_id}", response_model=TaskRead)
-async def get_task(
-    task_id: str,
-    agent_router: AgentRouter = Depends(_get_router),
-) -> TaskRead:
-    task = await agent_router.repository.get_task(task_id)
-    if task is None:
-        raise HTTPException(status_code=404, detail="Task not found")
+async def get_task(task: TaskRead = Depends(_readable_task)) -> TaskRead:
     return task
 
 
@@ -73,12 +98,9 @@ async def create_task(
 
 @router.post("/tasks/{task_id}/dispatch", response_model=DispatchResult)
 async def dispatch_task(
-    task_id: str,
+    task: TaskRead = Depends(_sent_task),
     agent_router: AgentRouter = Depends(_get_router),
 ) -> DispatchResult:
-    task = await agent_router.repository.get_task(task_id)
-    if task is None:
-        raise HTTPException(status_code=404, detail="Task not found")
     return await agent_router.dispatch(task)
 
 
@@ -121,7 +143,9 @@ async def submit_task(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-@router.get("/tasks/{task_id}/wait", response_model=TaskRead)
+@router.get(
+    "/tasks/{task_id}/wait", response_model=TaskRead, dependencies=[Depends(_readable_task)]
+)
 async def wait_for_task(
     task_id: str,
     timeout: float = Query(default=60.0, ge=0.1, le=300.0),
@@ -137,7 +161,9 @@ async def wait_for_task(
     return task
 
 
-@router.post("/tasks/{task_id}/cancel", response_model=TaskRead)
+@router.post(
+    "/tasks/{task_id}/cancel", response_model=TaskRead, dependencies=[Depends(_sent_task)]
+)
 async def cancel_task(
     task_id: str,
     agent_router: AgentRouter = Depends(_get_router),

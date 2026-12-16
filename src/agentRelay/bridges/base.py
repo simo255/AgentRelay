@@ -9,6 +9,8 @@ class BaseAgentBridge(ABC):
     """Contract that every agent bridge must implement."""
 
     agent_id: str
+    # True when a failed wake-up should be sent again after a delay.
+    retry_wake: bool = False
 
     @abstractmethod
     async def wake(self, task: TaskRead) -> DispatchResult:

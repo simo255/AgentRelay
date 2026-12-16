@@ -8,6 +8,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import httpx
+import pytest
 
 from agentRelay.acp import ACPGateway, ACPSessionStore
 
@@ -258,6 +259,17 @@ async def test_acp_gateway_cancel_and_timeout(
     await asyncio.gather(*list(gw._inflight_prompts.values()), return_exceptions=True)
     replies = [m for m in sent if m.get("id") == 3]
     assert replies[-1]["result"]["stopReason"] == "cancelled"
+
+
+@pytest.mark.parametrize("target, seconds", [("dots", 900), ("muse", 1800), ("gemini", 180)])
+def test_acp_default_wait(target, seconds, monkeypatch) -> None:
+    from agentRelay.acp.__main__ import resolve_runtime_options
+    from agentRelay.ui.monitor import DEADLINES
+
+    monkeypatch.delenv("ACP_TIMEOUT_SEC", raising=False)
+    monkeypatch.delenv("ACP_ENV_FILE", raising=False)
+    args, _, _ = resolve_runtime_options(["--target", target])
+    assert args.timeout == DEADLINES[target] == seconds
 
 
 def test_acp_cli_env_file_loading(tmp_path: Path, monkeypatch) -> None:

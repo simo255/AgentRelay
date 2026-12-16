@@ -62,7 +62,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--timeout",
         type=float,
-        help="Max seconds to wait (ACP_TIMEOUT_SEC, else 900 for dots and muse, 180 for others)",
+        help="Max seconds to wait (ACP_TIMEOUT_SEC, else dots 900, muse 1800, others 180)",
     )
     parser.add_argument(
         "--sessions-path",
@@ -76,8 +76,8 @@ def resolve_runtime_options(argv: list[str] | None = None) -> tuple[argparse.Nam
     args = build_parser().parse_args(argv)
     file_env = _load_env_file(args.env_file) if args.env_file else {}
     if args.timeout is None:
-        # Dots and Muse can start processing several minutes after being woken.
-        default_timeout = 900 if args.target in {"dots", "muse"} else 180
+        # Dots can start several minutes after being woken. Muse sleeps between scheduled checks.
+        default_timeout = {"dots": 900, "muse": 1800}.get(args.target, 180)
         args.timeout = float(
             os.environ.get("ACP_TIMEOUT_SEC") or file_env.get("ACP_TIMEOUT_SEC") or default_timeout
         )

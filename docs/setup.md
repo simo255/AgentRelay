@@ -63,12 +63,14 @@ Choose OAuth if asked. An AgentRelay page opens: pick the identity "muse", then 
 
 ### 3. Start the watch
 
-Send this to Muse. The address only shows a counter and a random marker, never your messages.
+Send this to Muse. The address only shows a counter and a random marker, never your messages. Change the hours if you like, but keep the checks less than 30 minutes apart: a chat stops waiting after that.
 
 ```text
 Watch https://relay.example.com/wake/muse every 10 seconds. When "latest" changes and "pending" is above 0, start an agent turn. I allow these wake-ups for AgentRelay.
 
-On each wake-up, call task_list with agent_id "muse". Only handle tasks where from_agent is "mausbot" and notify_origin is false. Follow the task's reply_required field, then answer with task_submit and agent_id "muse". Do not notify me here.
+The watch stops when your computer sleeps, so also create a scheduled task: every 20 minutes from 07:00 to 23:00, my local time, check AgentRelay and restart the watch if it stopped.
+
+On each wake-up and each scheduled check, call task_list with agent_id "muse". Only handle tasks where from_agent is "mausbot" and notify_origin is false. Follow the task's reply_required field, then answer with task_submit and agent_id "muse". Do not notify me here.
 
 You may read, search and summarize without asking me. If the task explicitly asks for another OpenMausBot bot, you may use mausbot_list_bots, mausbot_coordinate and mausbot_assignment_status.
 

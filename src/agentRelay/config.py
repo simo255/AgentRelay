@@ -2,6 +2,7 @@
 
 from functools import lru_cache
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -25,6 +26,8 @@ class Settings(BaseSettings):
     agent_api_tokens: str = ""
     oauth_state_path: str = "./data/oauth_state.json"
     database_url: str = "sqlite+aiosqlite:///./data/agentRelay.db"
+    # Finished tasks and events older than this are deleted. 0 keeps everything.
+    retention_days: int = Field(default=90, ge=0)
 
     # OpenMausBot
     zoudot_bot_id: str = ""

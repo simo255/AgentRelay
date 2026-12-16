@@ -1,0 +1,127 @@
+"""Task privacy between agents, wake-up retries and cleanup of old data."""
+
+import asyncio
+from datetime import timedelta
+from unittest.mock import AsyncMock
+
+import pytest
+from sqlalchemy import update
+
+from agentRelay.core.schemas import DispatchResult
+from agentRelay.db.models import EventLog, Task, utc_now
+
+ADMIN = {"Authorization": "Bearer test-secret-token"}
+DOTS = {"Authorization": "Bearer dots-only-token"}
+DUET = {"Authorization": "Bearer duet-only-token"}
+
+
+async def test_agent_cannot_touch_a_task_of_others(client, app_instance) -> None:
+    router = app_instance.state.router
+    task, _ = await router.assign_task("mausbot", "dots", "t", "private", wake_target=False)
+    url = f"/api/tasks/{task.id}"
+
+    assert (await client.get(url, headers=DUET)).status_code == 404
+    assert (await client.get(f"{url}/wait?timeout=0.1", headers=DUET)).status_code == 404
+    assert (await client.post(f"{url}/cancel", headers=DUET)).status_code == 404
+    assert (await client.post(f"{url}/dispatch", headers=DUET)).status_code == 404
+    for query in ("", "?agent_id=dots"):
+        assert (await client.get(f"/api/tasks{query}", headers=DUET)).json() == []
+
+    # The recipient reads it, but only the sender controls it.
+    assert (await client.get(url, headers=DOTS)).json()["instructions"] == "private"
+    assert len((await client.get("/api/tasks", headers=DOTS)).json()) == 1
+    assert (await client.post(f"{url}/cancel", headers=DOTS)).status_code == 403
+    assert (await client.post(f"{url}/dispatch", headers=DOTS)).status_code == 403
+    assert (await router.repository.get_task(task.id)).status == "queued"
+
+    # OpenMausBot's gateway uses the admin token.
+    assert (await client.get(url, headers=ADMIN)).status_code == 200
+    assert (await client.post(f"{url}/dispatch", headers=ADMIN)).status_code == 200
+    assert (await client.post(f"{url}/cancel", headers=ADMIN)).json()["status"] == "failed"
+
+
+async def test_agents_still_message_each_other(client, app_instance) -> None:
+    created = await client.post("/api/tasks", headers=DOTS, json={
+        "from_agent": "dots", "to_agent": "duet", "title": "t", "instructions": "opinion?"})
+    url = f"/api/tasks/{created.json()['task']['id']}"
+    answer = {"agent_id": "duet", "result": "yes"}
+    assert (await client.post(f"{url}/submit", headers=DUET, json=answer)).status_code == 200
+    assert (await client.get(f"{url}/wait", headers=DOTS)).json()["result"] == "yes"
+
+
+def _flaky_wake(app, monkeypatch, outcomes: list[bool]) -> AsyncMock:
+    async def wake(task):
+        ok = outcomes.pop(0)
+        return DispatchResult(
+            task_id=task.id, agent_id="dots", delivered=ok,
+            status="dispatched" if ok else "queued", delivery_method="test",
+        )
+
+    mock = AsyncMock(side_effect=wake)
+    monkeypatch.setattr(app.state.bridges["dots"], "wake", mock)
+    return mock
+
+
+async def _retries_done(router) -> None:
+    await asyncio.wait_for(asyncio.gather(*router._retry_jobs), 5)
+
+
+async def test_failed_dots_wake_is_retried(app_instance, monkeypatch) -> None:
+    router = app_instance.state.router
+    router.wake_retry_delays = (0.01, 0.01, 0.01)
+    wake = _flaky_wake(app_instance, monkeypatch, [False, False, True])
+    task, _ = await router.assign_task("mausbot", "dots", "t", "i")
+    assert task.status == "queued"
+    await _retries_done(router)
+    assert wake.await_count == 3
+    assert (await router.repository.get_task(task.id)).status == "dispatched"
+
+
+async def test_retries_give_up(app_instance, monkeypatch) -> None:
+    router = app_instance.state.router
+    router.wake_retry_delays = (0.01, 0.01)
+    wake = _flaky_wake(app_instance, monkeypatch, [False] * 3)
+    await router.assign_task("mausbot", "dots", "t", "i")
+    await _retries_done(router)
+    assert wake.await_count == 3
+    assert not router._unread_retries
+
+
+@pytest.mark.parametrize("stop", ["read", "cancelled"])
+async def test_retry_stops_when_useless(app_instance, monkeypatch, stop) -> None:
+    router = app_instance.state.router
+    router.wake_retry_delays = (0.2,)
+    wake = _flaky_wake(app_instance, monkeypatch, [False])
+    task, _ = await router.assign_task("mausbot", "dots", "t", "i")
+    if stop == "read":
+        await router.list_tasks_for_agent("dots")
+    else:
+        await router.cancel_task(task.id)
+    await _retries_done(router)
+    assert wake.await_count == 1
+
+
+async def test_purge_keeps_recent_and_open_tasks(app_instance) -> None:
+    router, repo = app_instance.state.router, app_instance.state.repository
+    tasks = {}
+    for name in ("old", "open", "recent"):
+        tasks[name], _ = await router.assign_task(
+            "mausbot", "muse", name, "i", wake_target=False,
+            parent_task_id=tasks["old"].id if name == "recent" else None,
+        )
+    for name in ("old", "recent"):
+        await router.submit_task(tasks[name].id, "muse", "done")
+    before = utc_now() - timedelta(days=100)
+    async with app_instance.state.session_factory() as session:
+        await session.execute(
+            update(Task).where(Task.title != "recent").values(updated_at=before)
+        )
+        await session.execute(update(EventLog).where(EventLog.id == 1).values(created_at=before))
+        await session.commit()
+
+    assert await repo.purge(90) == (1, 1)
+    assert await repo.get_task(tasks["old"].id) is None
+    assert (await repo.get_task(tasks["open"].id)).status == "queued"
+    recent = await repo.get_task(tasks["recent"].id)
+    assert recent.result == "done" and recent.parent_task_id is None
+    assert await repo.purge(90) == (0, 0)
