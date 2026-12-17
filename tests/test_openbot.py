@@ -58,6 +58,46 @@ def test_a_message_that_mentions_a_tag_is_kept(text):
     assert _extract_prompt_text(blocks(text)) == text
 
 
+MEMBER = "This message is from member 00000000-0000-4000-8000-000000000000.\n"
+COMPUTER = (
+    'The person who sent this message shares their own computer with you: "pc" (Windows). '
+    "To use it, call openbot.tool_call.\n\n"
+)
+COMPUTERS = (
+    "The person who sent this message shares 2 of their own computers with you: a; b. Give "
+    "machine.\n\n"
+)
+OLD_CHAT = (
+    "Continue this OpenBot conversation.\nPrevious conversation excerpts.\n"
+    "--- recent messages ---\n\nassistant:\nprivate words\n\n"
+    "--- end previous transcript ---\n\n--- current message ---\n"
+)
+
+
+@pytest.mark.parametrize("notes", [
+    MEMBER, COMPUTER, COMPUTER + MEMBER, COMPUTERS + MEMBER, OLD_CHAT, OLD_CHAT + COMPUTER + MEMBER,
+])
+@pytest.mark.parametrize("message", ["Hello", "First\n\nSecond", "Explain: " + COMPUTER + "ok"])
+def test_notes_written_before_the_message_are_removed(notes, message):
+    assert _extract_prompt_text(blocks(notes + message)) == message
+    assert _extract_prompt_text((notes + message).replace("\n", "\r\n")) == message
+
+
+def test_every_message_of_a_combined_turn_is_kept():
+    start = "This turn starts with 2 messages. Read all of them before you answer.\n\n"
+    text = OLD_CHAT + start + COMPUTER + MEMBER + "One\n\n" + COMPUTER + MEMBER + "Two"
+    assert _extract_prompt_text(blocks(text)) == start + "One\n\nTwo"
+
+
+@pytest.mark.parametrize("text", [
+    "OpenBot finish check.\n<request>\n" + COMPUTER + MEMBER + "Hi\n</request>",
+    "Continue this OpenBot conversation. What does it mean?",
+    "This message is from member services.\nHi",
+])
+def test_other_text_about_openbot_is_untouched(text):
+    assert _extract_prompt_text(blocks(text)) == text
+
+
 def server_entry(url, token=LOCAL_TOKEN, **extra):
     return {"type": "http", "name": "openbot", "url": url,
             "headers": [{"name": "Authorization", "value": f"Bearer {token}"}], **extra}

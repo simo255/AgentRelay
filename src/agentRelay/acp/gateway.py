@@ -17,7 +17,7 @@ from typing import Any
 import httpx
 
 from agentRelay.acp.native import Native
-from agentRelay.acp.openbot import OpenBot, is_context_block
+from agentRelay.acp.openbot import OpenBot, is_context_block, strip_notes
 from agentRelay.acp.roster import BOT_ID_SETTINGS
 from agentRelay.acp.sessions import VALID_TARGETS, ACPSession, ACPSessionStore
 
@@ -70,7 +70,7 @@ _MAUSBOT_RECALL = re.compile(
 
 def _strip_mausbot_context(text: str) -> str:
     """Keep only the message: cloud agents have their own memory and must not read other chats."""
-    stripped = _strip_mausbot_preamble(text)
+    stripped = _strip_mausbot_preamble(strip_notes(text.replace("\r\n", "\n").strip()))
     if time_line := _MAUSBOT_TIME_MARKER.match(stripped):
         stripped = stripped[time_line.end() :]
     if recall := _MAUSBOT_RECALL.match(stripped):
@@ -361,18 +361,12 @@ class ACPGateway:
         sid = session.session_id
         native = self.native.get(sid)
         try:
-            # The dedicated Dot handles continuity across task.assigned events.
-            full_prompt = (
-                user_text
-                if session.target_agent == "dots"
-                else session.format_prompt_with_context(user_text)
-            )
             clean_title = (
                 user_text.splitlines()[0][:80] if user_text else "MausBot ACP Turn"
             )
             self._creating.add(session.session_id)
             task_id = await self._create_relay_task(
-                client, session, full_prompt, title=clean_title, wake=native is None
+                client, session, user_text, title=clean_title, wake=native is None
             )
             self._creating.discard(session.session_id)
             if session.session_id in self._cancel_requested:

@@ -187,8 +187,8 @@ async def test_acp_gateway_end_to_end_continuity_and_persistence(
             break
         await asyncio.sleep(0.05)
     assert len(duet_tasks) == 1
-    assert "[Conversation Context]" in duet_tasks[0].instructions
-    assert "Hello MausBot!" in duet_tasks[0].instructions
+    # The agent has its own memory, so earlier messages are not sent again.
+    assert duet_tasks[0].instructions == "Follow up"
     await router.submit_task(
         task_id=duet_tasks[0].id,
         agent_id="duet",

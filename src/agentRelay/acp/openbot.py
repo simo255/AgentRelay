@@ -24,12 +24,31 @@ logger = logging.getLogger(__name__)
 
 # OpenBot adds each of these as a text block of its own, before the message.
 _CONTEXT_BLOCK = re.compile(r"\s*<(openbot[_-][a-z_-]+)>\n.*\n</\1>\s*", re.DOTALL)
+# OpenBot also writes these in the same block as the message, always before it.
+_PREVIOUS_CHAT = re.compile(
+    r"\AContinue this OpenBot conversation\..*"
+    r"\n--- end previous transcript ---\n\n--- current message ---\n",
+    re.DOTALL,
+)
+_SENDER_NOTES = (
+    r"(?:The person who sent this message shares [^\n]* with you: [^\n]*\n\n)?"
+    r"(?:This message is from member [0-9a-f-]{36}\.\n)?"
+)
 TOOLS = {"list_bots": "list_agents", "coordinate": "send_message", "status": "list_agents"}
 
 
 def is_context_block(text: str) -> bool:
     """True for text OpenBot wrote for its own agents: instructions, memories, teammates."""
     return _CONTEXT_BLOCK.fullmatch(text) is not None
+
+
+def strip_notes(text: str) -> str:
+    """Remove the old chat, shared computers and member ID that OpenBot puts before a message."""
+    text = _PREVIOUS_CHAT.sub("", text)
+    if text.startswith("This turn starts with "):
+        # Several messages in one, each with its own notes.
+        return re.sub(rf"(?m)^{_SENDER_NOTES}", "", text)
+    return re.sub(rf"\A{_SENDER_NOTES}", "", text)
 
 
 def _message(args: dict) -> str:

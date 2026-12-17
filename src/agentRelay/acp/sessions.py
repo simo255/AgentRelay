@@ -48,19 +48,6 @@ class ACPSession:
             if len(self.processed_request_keys) > MAX_REQUEST_KEYS:
                 self.processed_request_keys = self.processed_request_keys[-MAX_REQUEST_KEYS:]
 
-    def format_prompt_with_context(self, current_text: str) -> str:
-        """Include recent conversation turns so the cloud agent has continuity."""
-        if not self.history:
-            return current_text
-        lines = ["[Conversation Context]"]
-        for item in self.history[-6:]:
-            label = "User" if item["role"] == "user" else "Assistant"
-            lines.append(f"{label}: {item['text']}")
-        lines.append("")
-        lines.append("[Current Message]")
-        lines.append(current_text)
-        return "\n".join(lines)
-
 
 class ACPSessionStore:
     """Disk-persisted ACP session store with atomic writes."""
