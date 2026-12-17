@@ -177,6 +177,18 @@ class AgentRelayRepository:
         pending = sum(row.status in {"queued", "dispatched", "in_progress"} for row in rows)
         return pending, rows[0].id if rows else None
 
+    async def abandoned_chats(self, before: datetime) -> list[str]:
+        """Return chat messages still open long after their gateway should have closed them."""
+        async with self._session_factory() as session:
+            return list((await session.execute(
+                select(Task.id).where(
+                    Task.from_agent == "mausbot",
+                    Task.notify_origin.is_(False),
+                    Task.status.in_(["queued", "dispatched", "in_progress"]),
+                    Task.created_at < before,
+                )
+            )).scalars())
+
     async def steer(self, task_id: str, correction: str) -> bool:
         async with self._session_factory() as session:
             result = await session.execute(

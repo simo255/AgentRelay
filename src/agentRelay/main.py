@@ -7,6 +7,7 @@ import logging
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import timedelta
 
 from fastapi import Depends, FastAPI
 from fastapi.responses import RedirectResponse
@@ -29,8 +30,9 @@ from agentRelay.bridges.mausbot_bridge import MausBotBridge
 from agentRelay.bridges.openbot_alerts import OpenBotAlerts
 from agentRelay.config import Settings, get_settings
 from agentRelay.core.event_bus import EventBus
-from agentRelay.core.router import AgentRouter
+from agentRelay.core.router import CHAT_TIMEOUT, AgentRouter
 from agentRelay.db.database import create_engine_and_sessionmaker, init_db
+from agentRelay.db.models import utc_now
 from agentRelay.db.repository import AgentRelayRepository
 from agentRelay.mcp_server.events import MCPEventManager
 from agentRelay.mcp_server.server import (
@@ -43,6 +45,9 @@ from agentRelay.ui.routes_ui import router as ui_router
 
 logger = logging.getLogger(__name__)
 PURGE_EVERY_SEC = 86400
+ABANDONED_CHECK_SEC = 300
+# Four times the longest default wait of the gateway, which can be set higher.
+ABANDONED_AFTER_SEC = 7200
 
 
 async def purge_daily(repository: AgentRelayRepository, days: int) -> None:
@@ -55,6 +60,19 @@ async def purge_daily(repository: AgentRelayRepository, days: int) -> None:
         except Exception:
             logger.exception("Cleanup of old data failed")
         await asyncio.sleep(PURGE_EVERY_SEC)
+
+
+async def close_abandoned_chats(router: AgentRouter) -> None:
+    """Close the messages of gateways that were killed. A late reply is still accepted."""
+    while True:
+        try:
+            before = utc_now() - timedelta(seconds=ABANDONED_AFTER_SEC)
+            for task_id in await router.repository.abandoned_chats(before):
+                await router.cancel_task(task_id, CHAT_TIMEOUT)
+                logger.info("Closed the abandoned chat message %s", task_id)
+        except Exception:
+            logger.exception("Closing abandoned chat messages failed")
+        await asyncio.sleep(ABANDONED_CHECK_SEC)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -100,7 +118,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         await init_db(engine, session_factory)
-        jobs = []
+        jobs = [asyncio.create_task(close_abandoned_chats(agent_router))]
         if cfg.retention_days:
             jobs.append(asyncio.create_task(purge_daily(repository, cfg.retention_days)))
         if cfg.alerts_enabled and (cfg.mausbot_webhook_url or cfg.openbot_webhook_url):

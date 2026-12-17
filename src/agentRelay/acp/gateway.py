@@ -5,10 +5,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
+import signal
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from typing import Any
 
 import httpx
@@ -136,6 +139,7 @@ class ACPGateway:
         self.socket_path = socket_path
         self.native: dict[str, Native | OpenBot] = {}
         self.app: str | None = None
+        self._stop: asyncio.Task[None] | None = None
         self.timeout_sec = timeout_sec
         self.store = session_store or ACPSessionStore()
         self._external_client = http_client
@@ -645,6 +649,28 @@ class ACPGateway:
             self.store.save()
             await asyncio.sleep(CLEANUP_EVERY_SEC)
 
+    async def _stop_turns(self) -> None:
+        """Cancel the open messages once, even when the input closes and a signal arrives together.
+
+        A second cancel would interrupt the request that closes the message on the server.
+        """
+        if self._stop is None:
+            self._stop = asyncio.create_task(self._cancel_turns())
+        await asyncio.shield(self._stop)
+
+    async def _cancel_turns(self) -> None:
+        for queue in self._queues.values():
+            queue.clear()
+        turns = [task for task in self._inflight_prompts.values() if not task.done()]
+        for task in turns:
+            task.cancel()
+        await asyncio.gather(*turns, return_exceptions=True)
+
+    async def _exit_on_signal(self) -> None:
+        await self._stop_turns()
+        # A normal exit would wait for the thread that still reads the input.
+        os._exit(0)
+
     async def run_stdio(self) -> None:
         """Run the NDJSON ACP event loop over sys.stdin and sys.stdout."""
         import sys
@@ -664,6 +690,13 @@ class ACPGateway:
         owns_client = self._external_client is None
         client = self._external_client or httpx.AsyncClient(timeout=30.0)
         cleanup = asyncio.create_task(self._clean_daily())
+        # OpenBot stops its gateways with this signal. Windows has no equivalent.
+        signal_tasks: list[asyncio.Task[None]] = []
+        with suppress(NotImplementedError):
+            asyncio.get_running_loop().add_signal_handler(
+                signal.SIGTERM,
+                lambda: signal_tasks.append(asyncio.create_task(self._exit_on_signal())),
+            )
         try:
             while True:
                 raw_line = await asyncio.to_thread(sys.stdin.readline)
@@ -681,12 +714,6 @@ class ACPGateway:
                     await self.handle_message(msg, client)
         finally:
             cleanup.cancel()
-            for queue in self._queues.values():
-                queue.clear()
-            for task in list(self._inflight_prompts.values()):
-                if not task.done():
-                    task.cancel()
-            if self._inflight_prompts:
-                await asyncio.gather(*self._inflight_prompts.values(), return_exceptions=True)
+            await self._stop_turns()
             if owns_client:
                 await client.aclose()
