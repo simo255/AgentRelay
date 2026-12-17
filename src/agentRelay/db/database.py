@@ -58,6 +58,8 @@ async def init_db(
                 await conn.execute(
                     text("ALTER TABLE tasks ADD COLUMN steer_unread BOOLEAN NOT NULL DEFAULT 0")
                 )
+            if "app" not in col_names:
+                await conn.execute(text("ALTER TABLE tasks ADD COLUMN app VARCHAR(32)"))
             if "notify_origin" not in col_names:
                 await conn.execute(
                     text(

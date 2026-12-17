@@ -56,7 +56,8 @@ PROBLEMS: dict[str, Problem] = {
     "timeout": Problem(
         "No reply before the time limit",
         "The chat stopped waiting, so this request was closed. If the agent was already working, "
-        "its late reply is still saved here and sent to the OpenMausBot webhook if you set one.",
+        "its late reply is still saved here. For an OpenMausBot chat, it also goes to "
+        "the webhook if you set one.",
         "The agent did not wake up, waited for an approval, or needed more time.",
         (
             "Open the agent's own app and check for an approval request.",
@@ -71,7 +72,7 @@ PROBLEMS: dict[str, Problem] = {
         (
             "Reconnect AgentRelay in the agent's app.",
             "On the approval page, choose the identity of that exact agent.",
-            "For OpenMausBot, check that HUB_API_TOKEN is the same on both sides.",
+            "For OpenMausBot or OpenBot, check that HUB_API_TOKEN is the same on both sides.",
         ),
     ),
     "failed": Problem(

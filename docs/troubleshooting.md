@@ -68,7 +68,7 @@ The message is saved, but the agent could not be notified. For Dots, AgentRelay 
 
 ### No reply before the time limit
 
-The chat stopped waiting, so this request was closed. If the agent was already working, its late reply is still saved here and sent to the OpenMausBot webhook if you set one.
+The chat stopped waiting, so this request was closed. If the agent was already working, its late reply is still saved here. For an OpenMausBot chat, it also goes to the webhook if you set one.
 
 **Why.** The agent did not wake up, waited for an approval, or needed more time.
 
@@ -84,7 +84,7 @@ A service rejected the credentials used for this request.
 
 1. Reconnect AgentRelay in the agent's app.
 2. On the approval page, choose the identity of that exact agent.
-3. For OpenMausBot, check that HUB_API_TOKEN is the same on both sides.
+3. For OpenMausBot or OpenBot, check that HUB_API_TOKEN is the same on both sides.
 
 ### The agent reported a failure
 

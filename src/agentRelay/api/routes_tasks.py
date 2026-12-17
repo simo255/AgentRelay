@@ -94,6 +94,8 @@ async def create_task(
             parent_task_id=payload.parent_task_id,
             wake_target=payload.wake_target,
             notify_origin=payload.notify_origin,
+            # Only the gateway has the admin token.
+            app=payload.app if principal.is_admin else None,
             caller_principal=principal,
         )
     except PermissionError as exc:

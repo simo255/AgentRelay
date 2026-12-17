@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from statistics import median
 from typing import Any
 
-from agentRelay.core.schemas import AgentRead, AgentStatus
+from agentRelay.core.schemas import AgentRead, AgentStatus, AgentSummary
 from agentRelay.ui.problems import AGENT_STATES, PROBLEMS, STATES
 
 SLOW_SEC = 120
@@ -15,6 +15,8 @@ WATCH_SEC = 120
 ACTIVE_SEC = 300
 EXPIRY_WARNING_SEC = 7 * 86400
 FOLLOW_UPS = ("report on assignment", "downstream room requests have settled")
+# Chat apps other than OpenMausBot. They are not agents: nobody can send them a message.
+APPS = {"openbot": "OpenBot"}
 # The ACP gateway cancels the task when its own deadline passes.
 DEADLINES = {"dots": 900, "muse": 1800, "duet": 180, "gemini": 180}
 
@@ -83,7 +85,8 @@ def exchange(task: Any, events: list, now: datetime) -> dict[str, Any]:
         phases = [("wait", "Until the reply" if not active else "Waiting", total)]
 
     return {
-        "task": task, "active": active, "state": state, "problem": problem, "total": total,
+        "task": task, "source": task.app or task.from_agent, "active": active,
+        "state": state, "problem": problem, "total": total,
         "phases": phases, "follow_up": any(x in task.instructions for x in FOLLOW_UPS),
         "events": events, "offset": offset,
         "note": progress.payload_json["note"] if active and progress else None,
@@ -168,6 +171,17 @@ def _current(value: str) -> bool:
         return False
 
 
+def openbot_card(tasks: list, state: Any) -> dict[str, Any]:
+    seen = next((utc(t.created_at) for t in tasks if t.app == "openbot"), None)
+    status: AgentStatus = "ready" if state.openbot_alerts.url else "asleep" if seen else (
+        "disconnected")
+    if seen and (datetime.now(UTC) - seen).total_seconds() < ACTIVE_SEC:
+        status = "active"
+    agent = AgentSummary(id="openbot", display_name=APPS["openbot"], connection_mode="local_hub",
+                         status=status, last_seen_at=seen)
+    return {"agent": agent, "issue": None, "seen": status != "disconnected"}
+
+
 async def overview(state: Any) -> dict[str, Any]:
     repo = state.repository
     agents = (await state.router.get_hub_status()).agents
@@ -180,7 +194,7 @@ async def overview(state: Any) -> dict[str, Any]:
             by_task.setdefault(key, []).append(event)
     now = datetime.now(UTC)
     rows = [exchange(t, by_task.get(t.id, []), now) for t in tasks]
-    traffic = {key for t in tasks for key in (t.from_agent, t.to_agent)}
+    traffic = {key for t in tasks for key in (t.app or t.from_agent, t.to_agent)}
 
     cards = []
     for agent in agents:
@@ -191,11 +205,13 @@ async def overview(state: Any) -> dict[str, Any]:
         seen = agent.id in traffic or agent.last_seen_at or agent.pending_tasks or configured
         issue = agent_issue(agent.id, state, agent.id in traffic) if seen else None
         cards.append({"agent": agent, "issue": issue, "seen": bool(seen)})
+    cards.append(openbot_card(tasks, state))
     cards.sort(key=lambda c: not c["seen"])
 
     times = [r["total"] for r in rows if r["state"] == "answered"][:20]
     return {
-        "rows": rows, "cards": cards, "names": {a.id: a.display_name for a in agents},
+        "rows": rows, "cards": cards,
+        "names": {a.id: a.display_name for a in agents} | APPS,
         "problems": PROBLEMS, "states": STATES, "agent_states": AGENT_STATES,
         "active": sum(r["active"] for r in rows),
         "broken": sum(bool(r["problem"]) for r in rows),
@@ -213,5 +229,6 @@ async def detail(state: Any, task: Any) -> dict[str, Any]:
                 consulted[bot.get("assignment_id") or bot.get("name")] = bot
     return {
         "x": exchange(task, events, datetime.now(UTC)), "consulted": list(consulted.values()),
-        "names": {a.id: a.display_name for a in agents}, "problems": PROBLEMS, "states": STATES,
+        "names": {a.id: a.display_name for a in agents} | APPS,
+        "problems": PROBLEMS, "states": STATES,
     }

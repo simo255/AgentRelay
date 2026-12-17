@@ -54,6 +54,9 @@ class Task(Base):
     # Unused. Existing databases declare it NOT NULL without a default.
     context_refs: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
     steer_unread: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    # The chat app, when it is not OpenMausBot. Cloud agents see "mausbot" for every app: their
+    # standing instructions only accept that name.
+    app: Mapped[str | None] = mapped_column(String(32), nullable=True)
     notify_origin: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     status: Mapped[str] = mapped_column(String(32), index=True, default="queued", nullable=False)
     result: Mapped[str | None] = mapped_column(Text, nullable=True)

@@ -162,13 +162,15 @@ class AgentRouter:
         parent_task_id: str | None = None,
         wake_target: bool = True,
         notify_origin: bool = True,
+        app: str | None = None,
         caller_principal: AuthenticatedPrincipal | None = None,
     ) -> tuple[TaskRead, DispatchResult | None]:
         """Create a task and optionally dispatch it to the target agent bridge."""
         from_agent = self._normalize_agent(from_agent)
         to_agent = self._normalize_agent(to_agent)
         self._enforce_caller_identity(from_agent, caller_principal)
-        await self._mark_seen(from_agent, caller_principal)
+        if not app:
+            await self._mark_seen(from_agent, caller_principal)
 
         task = await self.repository.create_task(
             from_agent=from_agent,
@@ -177,6 +179,7 @@ class AgentRouter:
             instructions=instructions,
             parent_task_id=parent_task_id,
             notify_origin=notify_origin,
+            app=app,
         )
         await self._emit(
             event_type="task_created",
@@ -379,7 +382,8 @@ class AgentRouter:
         )
 
         # The ACP gateway returns replies itself, except once its chat has stopped waiting.
-        if (updated.notify_origin or late) and updated.from_agent != agent_id:
+        # The bridge belongs to OpenMausBot, so it must not get a late reply for another app.
+        if (updated.notify_origin or late) and updated.from_agent != agent_id and not updated.app:
             origin_bridge = self.bridges.get(updated.from_agent)
             if origin_bridge is not None:
                 try:

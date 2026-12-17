@@ -14,6 +14,7 @@ import httpx
 import pytest
 import uvicorn
 from mcp.server.mcpserver.exceptions import ToolError
+from sqlalchemy import text
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -27,6 +28,9 @@ from agentRelay.acp.sessions import ACPSessionStore
 from agentRelay.alerts import AlertMonitor
 from agentRelay.auth import AuthenticatedPrincipal, current_principal
 from agentRelay.bridges.openbot_alerts import OpenBotAlerts
+from agentRelay.core.router import CHAT_TIMEOUT
+from agentRelay.db.database import create_engine_and_sessionmaker, init_db
+from agentRelay.db.repository import AgentRelayRepository
 
 LOCAL_TOKEN = "local-openbot-token"
 
@@ -161,6 +165,7 @@ async def test_dots_asks_a_teammate_from_an_openbot_chat(app_instance, relay, op
                 await gateway.handle_message(
                     {"jsonrpc": "2.0", "id": number, "method": method, "params": params}, client)
 
+            await rpc(0, "initialize", clientInfo={"name": "openbot", "version": "0.1.0"})
             await rpc(1, "session/new", cwd="C:/x", mcpServers=[server_entry(url)])
             sid = out[-1]["result"]["sessionId"]
             await rpc(2, "session/prompt", sessionId=sid, prompt=blocks("Ask Shopper for milk"))
@@ -171,6 +176,8 @@ async def test_dots_asks_a_teammate_from_an_openbot_chat(app_instance, relay, op
             (item,) = await wait_for(live)
             task, turn = item["task"]["id"], item["mausbot"]["turn_id"]
             assert item["task"]["instructions"] == "Ask Shopper for milk"
+            # Standing instructions of cloud agents only accept this name.
+            assert item["task"]["from_agent"] == "mausbot" and "app" not in item["task"]
 
             roster = await tools.mausbot_list_bots(task, turn)
             assert roster["bots"] == [{"id": "agent-1", "name": "Shopper"}]
@@ -246,6 +253,15 @@ def test_gateway_reads_and_writes_utf8_on_every_system():
     assert json.loads(done.stdout.decode("utf-8"))["id"] == "é✓"
 
 
+def test_gateway_starts_without_the_heavy_libraries():
+    code = (
+        "import sys, agentRelay.acp.__main__\n"
+        "print([m for m in ('mcp', 'sqlalchemy', 'fastapi', 'pydantic') if m in sys.modules])"
+    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, timeout=30, text=True)
+    assert done.stdout.strip() == "[]", done.stderr
+
+
 async def test_dedicated_provider_offers_only_its_agent(tmp_path):
     out = []
 
@@ -260,3 +276,58 @@ async def test_dedicated_provider_offers_only_its_agent(tmp_path):
     await gateway.handle_message({"id": 2, "method": "session/set_model", "params": {
         "sessionId": result["sessionId"], "modelId": "dots"}}, None)
     assert "error" in out[-1]
+
+
+async def test_dashboard_tells_the_two_apps_apart(client, app_instance):
+    ui = ("test-ui-user", "test-admin-password")
+    admin = {"Authorization": "Bearer test-secret-token"}
+
+    async def page(path="exchanges"):
+        return (await client.get(f"/ui/partials/{path}", auth=ui)).text
+
+    async def send(**extra):
+        response = await client.post("/api/tasks", headers=admin, json={
+            "from_agent": "mausbot", "to_agent": "duet", "title": "t", "instructions": "i",
+            "notify_origin": False, **extra})
+        return response.json()["task"]["id"]
+
+    assert "OpenBot" not in await page()
+    task = await send(app="openbot")
+    html = await page()
+    assert 'data-agent="openbot"' in html and 'data-agents="openbot duet"' in html
+    assert "OpenMausBot" not in html  # Its card must not show the activity of OpenBot.
+    detail = await page(f"exchange/{task}")
+    assert "OpenBot chat (ACP)" in detail and "OpenMausBot" not in detail
+    assert "OpenMausBot chat (ACP)" in await page(f"exchange/{await send()}")
+    assert 'data-agent="mausbot"' in await page()
+
+    # OpenBot cannot receive messages, so nobody is offered to write to it.
+    assert '<option value="openbot"' not in (await client.get("/ui", auth=ui)).text
+    agents = (await client.get("/api/status", headers=admin)).json()["agents"]
+    assert "openbot" not in {a["id"] for a in agents}
+
+
+async def test_late_reply_for_openbot_does_not_go_to_openmausbot(app_instance, monkeypatch):
+    router, sent = app_instance.state.router, []
+
+    async def notify(task):
+        sent.append(task.id)
+
+    monkeypatch.setattr(router.bridges["mausbot"], "notify_task_completed", notify)
+    for app in ("openbot", None):
+        task, _ = await router.assign_task(
+            "mausbot", "duet", "t", "i", wake_target=False, notify_origin=False, app=app)
+        await router.cancel_task(task.id, CHAT_TIMEOUT)
+        await router.submit_task(task.id, "duet", "late")
+    assert sent == [task.id]
+
+
+async def test_old_database_gets_the_app_column(tmp_path):
+    engine, sessions = create_engine_and_sessionmaker(f"sqlite+aiosqlite:///{tmp_path}/old.db")
+    await init_db(engine, sessions)
+    async with engine.begin() as conn:
+        await conn.execute(text("ALTER TABLE tasks DROP COLUMN app"))
+    await init_db(engine, sessions)
+    task = await AgentRelayRepository(sessions).create_task("mausbot", "duet", "t", "i")
+    assert task.app is None
+    await engine.dispose()

@@ -24,9 +24,9 @@
 </div>
 <ol class="list">
 {% for r in rows %}{% set t=r.task %}
-<li data-agents="{{ t.from_agent }} {{ t.to_agent }}" data-active="{{ 'yes' if r.active }}" data-problem="{{ 'yes' if r.problem }}" data-text="{{ (t.title ~ ' ' ~ t.instructions ~ ' ' ~ (t.result or ''))|lower }}">
+<li data-agents="{{ r.source }} {{ t.to_agent }}" data-active="{{ 'yes' if r.active }}" data-problem="{{ 'yes' if r.problem }}" data-text="{{ (t.title ~ ' ' ~ t.instructions ~ ' ' ~ (t.result or ''))|lower }}">
 <a href="#x/{{ t.id }}" id="row-{{ t.id }}">
-<span class="route">{{ names.get(t.from_agent,t.from_agent) }} <span aria-label="to">→</span> {{ names.get(t.to_agent,t.to_agent) }}</span>
+<span class="route">{{ names.get(r.source,r.source) }} <span aria-label="to">→</span> {{ names.get(t.to_agent,t.to_agent) }}</span>
 <span class="when">{{ stamp(t.created_at,'short') }}</span>
 <b>{{ heading(t, r.follow_up) }}</b>
 {% if r.problem and r.state != 'problem' %}<span class="state problem">{{ problems[r.problem].title }}</span>{% else %}{{ state(r.state, states) }}{% endif %}

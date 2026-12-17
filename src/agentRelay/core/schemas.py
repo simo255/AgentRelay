@@ -41,6 +41,7 @@ class TaskCreate(BaseModel):
     parent_task_id: str | None = None
     wake_target: bool = True
     notify_origin: bool = True
+    app: Literal["openbot"] | None = None
 
 
 class TaskRead(BaseModel):
@@ -55,6 +56,8 @@ class TaskRead(BaseModel):
     title: str
     instructions: str
     notify_origin: bool = True
+    # Only for the dashboard, never sent to agents.
+    app: str | None = Field(default=None, exclude=True)
     status: str
     result: str | None = None
     error_message: str | None = None

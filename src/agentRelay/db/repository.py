@@ -102,6 +102,7 @@ class AgentRelayRepository:
         instructions: str,
         parent_task_id: str | None = None,
         notify_origin: bool = True,
+        app: str | None = None,
     ) -> TaskRead:
         """Insert a new queued task."""
         async with self._session_factory() as session:
@@ -114,6 +115,7 @@ class AgentRelayRepository:
                 title=title,
                 instructions=instructions,
                 notify_origin=notify_origin,
+                app=app,
                 status="queued",
                 created_at=now,
                 updated_at=now,

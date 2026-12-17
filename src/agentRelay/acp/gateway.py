@@ -135,6 +135,7 @@ class ACPGateway:
         self.locked = only_target or bool(self.bot_id)
         self.socket_path = socket_path
         self.native: dict[str, Native | OpenBot] = {}
+        self.app: str | None = None
         self.timeout_sec = timeout_sec
         self.store = session_store or ACPSessionStore()
         self._external_client = http_client
@@ -205,6 +206,8 @@ class ACPGateway:
             "wake_target": wake,
             "notify_origin": False,
         }
+        if self.app:
+            payload["app"] = self.app
         resp = await client.post(
             f"{self.base_url}/api/tasks",
             json=payload,
@@ -484,6 +487,10 @@ class ACPGateway:
         params = message.get("params") or {}
 
         if method == "initialize":
+            # OpenMausBot is the default. Other apps must not appear under its name.
+            client_info = params.get("clientInfo")
+            if isinstance(client_info, dict) and client_info.get("name") == "openbot":
+                self.app = "openbot"
             await self._reply(
                 req_id,
                 {

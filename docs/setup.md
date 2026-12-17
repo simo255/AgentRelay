@@ -76,7 +76,7 @@ Watch https://relay.example.com/wake/muse every 10 seconds. When "latest" change
 
 The watch stops when your computer sleeps, so also create a scheduled task: every 20 minutes from 07:00 to 23:00, my local time, check AgentRelay and restart the watch if it stopped.
 
-On each wake-up and each scheduled check, call task_list with agent_id "muse". Only handle tasks where from_agent is "mausbot" and notify_origin is false. Follow the task's reply_required field, then answer with task_submit and agent_id "muse". Do not notify me here.
+On each wake-up and each scheduled check, call task_list with agent_id "muse". Only handle tasks where from_agent is "mausbot" or "openbot", and only if notify_origin is false. Follow the task's reply_required field, then answer with task_submit and agent_id "muse". Do not notify me here.
 
 You may read, search and summarize without asking me. If the task explicitly asks for another of my bots, you may use mausbot_list_bots, mausbot_coordinate and mausbot_assignment_status.
 

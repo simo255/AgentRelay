@@ -1,5 +1,5 @@
 {% from 'macros.html' import duration, stamp, state, heading, fix %}
-{% set t=x.task %}{% set sender=names.get(t.from_agent,t.from_agent) %}{% set target=names.get(t.to_agent,t.to_agent) %}
+{% set t=x.task %}{% set sender=names.get(x.source,x.source) %}{% set target=names.get(t.to_agent,t.to_agent) %}
 <article id="exchange" data-active="{{ 'yes' if x.active }}">
 <a class="back" href="#x">← All exchanges</a>
 <header>
@@ -26,8 +26,8 @@
 <details id="tech"><summary>Technical details</summary>
 <dl><dt>Task ID</dt><dd><code>{{ t.id }}</code></dd>
 <dt>Status</dt><dd><code>{{ t.status }}</code></dd>
-<dt>Agents</dt><dd><code>{{ t.from_agent }} → {{ t.to_agent }}</code></dd>
-<dt>Origin</dt><dd>{{ 'MCP or REST call' if t.notify_origin else 'OpenMausBot chat (ACP)' }}</dd>
+<dt>Agents</dt><dd><code>{{ x.source }} → {{ t.to_agent }}</code></dd>
+<dt>Origin</dt><dd>{{ 'MCP or REST call' if t.notify_origin else sender ~ ' chat (ACP)' }}</dd>
 {% if t.error_message %}<dt>Error</dt><dd><code>{{ t.error_message }}</code></dd>{% endif %}</dl>
 <h3>Events</h3>
 <ol class="events">{% for e in x.events %}<li><span>+{{ '%.1f'|format(x.offset(e)) }} s</span><code>{{ e.event_type }}</code><pre>{{ e.payload_json|tojson }}</pre></li>{% else %}<li>No events recorded.</li>{% endfor %}</ol>
