@@ -15,6 +15,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from agentRelay.acp.roster import RosterBroker
 from agentRelay.alerts import AlertMonitor
 from agentRelay.api.routes_tasks import router as tasks_router
+from agentRelay.api.routes_turn import router as turn_router
 from agentRelay.api.routes_wake import router as wake_router
 from agentRelay.auth import (
     AuthManager,
@@ -25,6 +26,7 @@ from agentRelay.auth import (
 from agentRelay.bridges.dots_bridge import DotsBridge
 from agentRelay.bridges.inbox_bridge import InboxBridge
 from agentRelay.bridges.mausbot_bridge import MausBotBridge
+from agentRelay.bridges.openbot_alerts import OpenBotAlerts
 from agentRelay.config import Settings, get_settings
 from agentRelay.core.event_bus import EventBus
 from agentRelay.core.router import AgentRouter
@@ -101,7 +103,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         jobs = []
         if cfg.retention_days:
             jobs.append(asyncio.create_task(purge_daily(repository, cfg.retention_days)))
-        if cfg.alerts_enabled and cfg.mausbot_webhook_url:
+        if cfg.alerts_enabled and (cfg.mausbot_webhook_url or cfg.openbot_webhook_url):
             jobs.append(asyncio.create_task(AlertMonitor(app.state).run()))
         async with mcp_bundle.server.session_manager.run(), roster.listen(cfg.zoudot_socket):
             try:
@@ -132,6 +134,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.auth_manager = auth_manager
     app.state.mcp_event_manager = mcp_event_manager
     app.state.bridges = bridges
+    app.state.openbot_alerts = OpenBotAlerts(
+        cfg.openbot_webhook_url, cfg.openbot_webhook_secret
+    )
+    app.state.roster = roster
     app.state.router = agent_router
     agent_router.agent_status = lambda agent: agent_status(agent, app.state)
     app.state.mcp_bundle = mcp_bundle
@@ -147,6 +153,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(create_oauth_router(auth_manager))
     app.include_router(tasks_router)
     app.include_router(wake_router)
+    app.include_router(turn_router)
     app.include_router(ui_router)
 
     # Mount MCP Streamable HTTP server protected by Bearer / OAuth 2.1 middleware + MCP Events

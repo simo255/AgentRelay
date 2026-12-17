@@ -13,7 +13,7 @@ def setup() -> str:
     out = [
         "# Connect your agents\n\nThe Setup page of your dashboard shows these steps with your own "
         f"address. Here, replace `{BASE}` with it. Connect each agent once.\n\n"
-        "```mermaid\nflowchart LR\n    O[OpenMausBot] <-- messages and replies --> "
+        "```mermaid\nflowchart LR\n    O[OpenMausBot or OpenBot] <-- messages and replies --> "
         "R[AgentRelay]\n    R -- push wake-up --> D[OpenAI Dots]\n"
         "    M[Meta Muse] -- watches an address --> R\n```\n"
     ]

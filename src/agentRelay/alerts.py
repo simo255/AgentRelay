@@ -1,4 +1,4 @@
-"""Tell the user in OpenMausBot about problems that otherwise only the dashboard shows."""
+"""Tell the user in OpenMausBot or OpenBot about problems only the dashboard shows."""
 
 from __future__ import annotations
 
@@ -58,7 +58,12 @@ class AlertMonitor:
         if not alerts:
             return
         text = "\n\n".join(alert.text() for alert in alerts)
-        if not await self.state.bridges["mausbot"].send_alert(text):
+        # One app is enough: a retry for the other would repeat the alert in the first.
+        sent = await asyncio.gather(
+            self.state.bridges["mausbot"].send_alert(text),
+            self.state.openbot_alerts.send_alert(text),
+        )
+        if not any(sent):
             return
         for alert in alerts:
             await self.state.repository.log_event(

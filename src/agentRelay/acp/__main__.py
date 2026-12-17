@@ -50,6 +50,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Default target cloud agent ('dots', 'duet', 'gemini' or 'muse')",
     )
     parser.add_argument(
+        "--only-target",
+        action="store_true",
+        help="Offer only --target as a model, for a provider dedicated to one agent",
+    )
+    parser.add_argument(
         "--base-url",
         default=None,
         help="AgentRelay server base URL (default: http://127.0.0.1:8200)",
@@ -111,6 +116,7 @@ def main(argv: list[str] | None = None) -> int:
         default_target=args.target,
         timeout_sec=args.timeout,
         session_store=store,
+        only_target=args.only_target,
     )
     try:
         asyncio.run(gateway.run_stdio())

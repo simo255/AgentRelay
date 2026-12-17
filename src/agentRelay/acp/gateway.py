@@ -14,6 +14,7 @@ from typing import Any
 import httpx
 
 from agentRelay.acp.native import Native
+from agentRelay.acp.openbot import OpenBot, is_context_block
 from agentRelay.acp.roster import BOT_ID_SETTINGS
 from agentRelay.acp.sessions import VALID_TARGETS, ACPSession, ACPSessionStore
 
@@ -100,7 +101,7 @@ def _extract_prompt_text(prompt_blocks: Any) -> str:
     for block in prompt_blocks:
         if isinstance(block, dict) and block.get("type") == "text":
             text = block.get("text")
-            if isinstance(text, str) and text.strip():
+            if isinstance(text, str) and text.strip() and not is_context_block(text):
                 parts.append(text.strip())
     return _strip_mausbot_context("\n\n".join(parts))
 
@@ -120,6 +121,7 @@ class ACPGateway:
         *,
         bot_id: str = "",
         socket_path: str = "",
+        only_target: bool = False,
     ) -> None:
         if default_target not in VALID_TARGETS:
             raise ValueError(
@@ -129,8 +131,10 @@ class ACPGateway:
         self.token = token
         self.default_target = default_target
         self.bot_id = bot_id if default_target in BOT_ID_SETTINGS else ""
+        # A dedicated bot must not offer or reach another agent.
+        self.locked = only_target or bool(self.bot_id)
         self.socket_path = socket_path
-        self.native: dict[str, Native] = {}
+        self.native: dict[str, Native | OpenBot] = {}
         self.timeout_sec = timeout_sec
         self.store = session_store or ACPSessionStore()
         self._external_client = http_client
@@ -370,10 +374,18 @@ class ACPGateway:
             self.store.save()
             if native:
                 try:
-                    listener = await asyncio.wait_for(native.attach(
-                        self.socket_path, session, task_id, self.timeout_sec,
-                        lambda: None if sid in self._cancel_requested else self.native.get(sid),
-                    ), 2)
+                    def current() -> Native | OpenBot | None:
+                        return None if sid in self._cancel_requested else self.native.get(sid)
+
+                    if isinstance(native, OpenBot):
+                        # The server can be on the other side of the internet.
+                        listener = await asyncio.wait_for(native.attach(
+                            self.base_url, self.token, session, task_id, self.timeout_sec, current
+                        ), 8)
+                    else:
+                        listener = await asyncio.wait_for(native.attach(
+                            self.socket_path, session, task_id, self.timeout_sec, current
+                        ), 2)
                 except Exception:
                     logger.warning("Native roster unavailable for this turn")
                 # A normal chat remains usable when native tools are unavailable.
@@ -455,8 +467,11 @@ class ACPGateway:
 
     def _bind_native(self, session: ACPSession, params: dict) -> None:
         self.native.pop(session.session_id, None)
-        if self.bot_id and self.socket_path and session.target_agent == self.default_target:
-            native = Native.discover(params.get("mcpServers", []), self.bot_id)
+        servers = params.get("mcpServers") or []
+        if session.target_agent in BOT_ID_SETTINGS and (openbot := OpenBot.discover(servers)):
+            self.native[session.session_id] = openbot
+        elif self.bot_id and self.socket_path and session.target_agent == self.default_target:
+            native = Native.discover(servers, self.bot_id)
             if native:
                 self.native[session.session_id] = native
 
@@ -499,7 +514,7 @@ class ACPGateway:
                 req_id,
                 {
                     "sessionId": session.session_id,
-                    "configOptions": _config_options(session.target_agent, bool(self.bot_id)),
+                    "configOptions": _config_options(session.target_agent, self.locked),
                 },
             )
             return
@@ -510,10 +525,10 @@ class ACPGateway:
             if session is None:
                 await self._reply_error(req_id, -32002, f"Session not found: {session_id}")
                 return
-            if self.bot_id and session_id in self._inflight_prompts:
+            if self.locked and session_id in self._inflight_prompts:
                 await self._reply_error(req_id, -32602, "Session is busy")
                 return
-            if self.bot_id and session.target_agent != self.default_target:
+            if self.locked and session.target_agent != self.default_target:
                 await self._reply_error(req_id, -32602, "Wrong provider for this bot")
                 return
             session.closed = False
@@ -523,7 +538,7 @@ class ACPGateway:
                 req_id,
                 {
                     "sessionId": session.session_id,
-                    "configOptions": _config_options(session.target_agent, bool(self.bot_id)),
+                    "configOptions": _config_options(session.target_agent, self.locked),
                 },
             )
             return
@@ -535,7 +550,7 @@ class ACPGateway:
                 await self._reply_error(req_id, -32002, f"Session not found: {session_id}")
                 return
             candidate = str(params.get("value") or params.get("modelId") or "").strip().lower()
-            if self.bot_id and candidate != self.default_target:
+            if self.locked and candidate != self.default_target:
                 await self._reply_error(
                     req_id, -32602, f"This bot is bound to {self.default_target}"
                 )
@@ -545,7 +560,7 @@ class ACPGateway:
                 self.store.save()
             await self._reply(
                 req_id,
-                {"configOptions": _config_options(session.target_agent, bool(self.bot_id))},
+                {"configOptions": _config_options(session.target_agent, self.locked)},
             )
             return
 
@@ -584,7 +599,7 @@ class ACPGateway:
                 await self._reply_error(req_id, -32002, f"Session not found: {session_id}")
                 return
 
-            if self.bot_id and (
+            if self.locked and (
                 session.target_agent != self.default_target or session.closed
             ):
                 await self._reply_error(req_id, -32602, "Invalid session for this bot")
@@ -626,6 +641,11 @@ class ACPGateway:
     async def run_stdio(self) -> None:
         """Run the NDJSON ACP event loop over sys.stdin and sys.stdout."""
         import sys
+
+        # Windows pipes use the local code page, but ACP is always UTF-8.
+        for stream in (sys.stdin, sys.stdout):
+            if hasattr(stream, "reconfigure"):
+                stream.reconfigure(encoding="utf-8")
 
         async def write_stdout(obj: dict[str, Any]) -> None:
             line = json.dumps(obj, ensure_ascii=False) + "\n"

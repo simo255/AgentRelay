@@ -15,11 +15,14 @@ from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from agentRelay.auth import current_principal
 from agentRelay.core.router import AgentRouter
 
 logger = logging.getLogger(__name__)
+# Set by the server for turns that come from OpenBot, never by a client.
+OPENBOT = "openbot"
 DENIED = "No matching live OpenMausBot turn"
 # Agents that may use native tools, each through its own dedicated bot.
 BOT_ID_SETTINGS = {"dots": "ZOUDOT_BOT_ID", "muse": "MUSE_BOT_ID"}
@@ -30,6 +33,7 @@ UNCERTAIN = (
 CALL_TIMEOUT_SEC = 30
 MAX_CALLS = 12
 MAX_DELEGATIONS = 4
+MAX_TURN_SEC = 86400
 ACTIVE = {"queued", "dispatched", "in_progress"}
 
 
@@ -87,11 +91,34 @@ def eligible(task: Any, agent: str) -> bool:
     )
 
 
+class SocketWriter:
+    """Give a WebSocket the few writer methods a channel uses."""
+
+    def __init__(self, websocket: Any) -> None:
+        self.websocket = websocket
+        self.closing = False
+        self.pending: list[str] = []
+
+    def write(self, data: bytes) -> None:
+        self.pending.append(data.decode().rstrip("\n"))
+
+    async def drain(self) -> None:
+        pending, self.pending = self.pending, []
+        for text in pending:
+            await self.websocket.send_text(text)
+
+    def is_closing(self) -> bool:
+        return self.closing
+
+    def close(self) -> None:
+        self.closing = True
+
+
 @dataclass
 class Channel:
     binding: Binding
     reader: asyncio.StreamReader
-    writer: asyncio.StreamWriter
+    writer: asyncio.StreamWriter | SocketWriter
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     calls: dict[str, asyncio.Task] = field(default_factory=dict)
 
@@ -130,13 +157,42 @@ class RosterBroker:
             address.unlink(missing_ok=True)
 
     async def accept(self, reader, writer):
-        channel = None
         try:
             if not same_user(writer):
                 return
             b = Binding(**await asyncio.wait_for(receive(reader), 3))
-            if not b.valid(self.bots.get(b.agent, "")):
-                return
+            if b.valid(self.bots.get(b.agent, "")):
+                await self.hold(b, reader, writer)
+        except (OSError, TypeError, ValueError, TimeoutError, asyncio.IncompleteReadError):
+            pass
+        finally:
+            writer.close()
+
+    async def accept_openbot(self, reader, writer) -> None:
+        """Register a turn of OpenBot. The caller has checked the admin token."""
+        try:
+            hello = await asyncio.wait_for(receive(reader), 3)
+            seconds = min(float(hello["seconds"]), MAX_TURN_SEC)
+            # Clocks of two computers differ, so the deadline is set here.
+            b = Binding(
+                hello["task"], uuid4().hex, OPENBOT, hello["agent"], hello["session"],
+                hello["session"], False, time.monotonic() + seconds,
+            )
+            if b.valid(OPENBOT):
+                await self.hold(b, reader, writer)
+        except (OSError, KeyError, TypeError, ValueError, TimeoutError,
+                asyncio.IncompleteReadError):
+            pass
+        finally:
+            writer.close()
+
+    def allowed(self, b: Binding) -> bool:
+        return b.valid(OPENBOT if b.bot == OPENBOT else self.bots.get(b.agent, ""))
+
+    async def hold(self, b: Binding, reader, writer) -> None:
+        """Keep the channel of one turn until either side closes it."""
+        channel = None
+        try:
             task = await self.router.repository.get_task(b.task)
             if not eligible(task, b.agent) or task.status != "queued":
                 return
@@ -154,12 +210,9 @@ class RosterBroker:
             # A passive peer FIN only feeds EOF to StreamReader, not wait_closed.
             while channel.live():
                 await asyncio.sleep(0.5)
-        except (OSError, TypeError, ValueError, TimeoutError, asyncio.IncompleteReadError):
-            pass
         finally:
             if channel and self.channels.get(channel.binding.task) is channel:
                 del self.channels[channel.binding.task]
-            writer.close()
 
     def live_scope(self, task_id: str) -> str | None:
         ch = self.channels.get(task_id)
@@ -179,7 +232,7 @@ class RosterBroker:
         task = await self.router.repository.get_task(b.task)
         if (
             not eligible(task, b.agent)
-            or not b.valid(self.bots.get(b.agent, ""))
+            or not self.allowed(b)
             or not ch.live()
             or self.channels.get(b.task) is not ch
         ):

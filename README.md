@@ -2,7 +2,7 @@
 
 # AgentRelay
 
-**Talk to your cloud AI agents from [OpenMausBot](https://github.com/milind-soni/OpenMausBot), and let them talk to each other.**
+**Talk to your cloud AI agents from [OpenMausBot](https://github.com/milind-soni/OpenMausBot) or [OpenBot](https://github.com/openbot-hub/openbot), and let them talk to each other.**
 
 AgentRelay is a small server you host yourself. It passes messages between OpenMausBot, OpenAI Dots, Meta Muse and other MCP agents. It contains no AI of its own, so it adds no model cost.
 
@@ -52,6 +52,7 @@ sequenceDiagram
 | OpenAI Dots | Push (MCP Events) | Yes |
 | Meta Muse | Checks a small public address, plus a check every 20 minutes | Yes |
 | OpenMausBot | Incoming webhook | It is the home of your bots |
+| OpenBot | Receives alerts by webhook | It can be the home of your bots too |
 | Claude Duet, Gemini | You ask it to check its tasks | Experimental |
 
 ## Try it on your computer
@@ -92,7 +93,7 @@ The **Setup** page of the dashboard shows the steps with your own address filled
 
 1. [OpenAI Dots](docs/setup.md#openai-dots)
 2. [Meta Muse](docs/setup.md#meta-muse)
-3. [OpenMausBot](docs/setup.md#openmausbot)
+3. [OpenMausBot](docs/setup.md#openmausbot) or [OpenBot](docs/setup.md#openbot), or both
 
 **About Muse:** its computer sleeps when idle, which stops the watch. The [Muse prompt](docs/setup.md#3-start-the-watch) therefore also asks for a scheduled check every 20 minutes, from 07:00 to 23:00. A reply can take that long, and a message sent outside those hours can expire after 30 minutes.
 
@@ -105,7 +106,7 @@ The dashboard says what happened, why, and what to do. The full list is in [docs
 - The dashboard, API and MCP endpoint need a password, token or OAuth sign-in.
 - Each OAuth connection is tied to one agent. It cannot read or answer for another.
 - The only public data is a health check, OAuth discovery, and a counter with a random marker for Muse.
-- The OpenMausBot token stays in memory in the local gateway. It never reaches the server, logs or database.
+- The OpenMausBot or OpenBot token stays in memory in the local gateway. It never reaches the server, logs or database.
 - Finished messages and events are deleted after 90 days, and chat history 90 days after the last message. Change this with `RETENTION_DAYS`.
 - Messages and replies are stored in plain text in your SQLite file. Protect your server and backups.
 
@@ -135,6 +136,6 @@ Dots and Muse receive instructions from messages. Their prompts forbid risky act
 
 Issues and pull requests are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md).
 
-AgentRelay is an independent project. It is not affiliated with OpenMausBot, OpenAI, Meta, Anthropic or Google.
+AgentRelay is an independent project. It is not affiliated with OpenMausBot, OpenBot, OpenAI, Meta, Anthropic or Google.
 
 [MIT License](LICENSE)

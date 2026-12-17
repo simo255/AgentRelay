@@ -53,9 +53,20 @@ message explicitly asks for another bot.
 
 The server and gateway halves must be the same version. Restart both when updating.
 
+## OpenBot
+
+OpenBot needs none of the settings above. It gives each session a tool server on `127.0.0.1`. The
+gateway uses its `list_agents` and `send_message` tools, with the same limits as above.
+
+- OpenBot can run on another computer than AgentRelay, so the gateway opens a WebSocket to
+  `/api/turn` for each turn. Only `HUB_API_TOKEN` can open it, never the login of a cloud agent.
+- The OpenBot token stays in the gateway. The server only receives agent IDs, names and status.
+- `mausbot_assignment_status` shows what each agent is doing now, not one assignment.
+- OpenBot starts a new turn with the answer, which reaches Dots or Muse as a new task.
+
 ## Checks
 
-Run `python -m pytest tests/test_roster.py tests/test_delegation.py` for isolated race tests and
+Run `python -m pytest tests/test_roster.py tests/test_delegation.py tests/test_openbot.py` for isolated race tests and
 `PYTHONPATH=src python tests/phase1_smoke.py` on Linux in a clean environment for
 the HTTP, Unix and synthetic MCP round trip. To disable the integration remove
 both settings, restart AgentRelay and start a fresh ACP process.

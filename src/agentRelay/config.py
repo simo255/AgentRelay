@@ -40,6 +40,10 @@ class Settings(BaseSettings):
     # Send problems to the webhook above. Each alert starts one bot turn.
     alerts_enabled: bool = True
 
+    # OpenBot, alerts only
+    openbot_webhook_url: str = ""
+    openbot_webhook_secret: str = ""
+
     # OpenAI Dots
     dots_mcp_events_enabled: bool = True
     dots_event_webhook_url: str = ""
