@@ -12,12 +12,13 @@ import logging
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-import httpx2
-from mcp import ClientSession
-from mcp.client.streamable_http import streamable_http_client
 from websockets.asyncio.client import connect
+
+if TYPE_CHECKING:
+    from mcp import ClientSession
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +85,11 @@ class OpenBot:
 
     async def perform(self, ws, turn: str, active: Callable[[], bool], op: str, args: dict) -> bool:
         """Run one tool. False closes the turn's channel."""
+        # Most turns never use these tools, and MCP takes more memory than the rest of the gateway.
+        import httpx2
+        from mcp import ClientSession
+        from mcp.client.streamable_http import streamable_http_client
+
         headers = {"Authorization": f"Bearer {self.token}"}
         # A proxy must never see the local token.
         async with (

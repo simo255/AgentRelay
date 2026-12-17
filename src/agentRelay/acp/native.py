@@ -12,9 +12,6 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from uuid import uuid4
 
-from mcp import ClientSession, StdioServerParameters
-from mcp.client.stdio import stdio_client
-
 from agentRelay.acp.roster import Binding, receive, same_user, send
 
 ROOT = Path.home() / ".openmausbot-server"
@@ -119,6 +116,9 @@ class Native:
 
     async def perform(self, reader, writer, binding, active, op: str, args: dict) -> bool:
         """Run one native tool. False closes the turn's channel."""
+        # Most turns never use these tools, and MCP takes more memory than the rest of the gateway.
+        from mcp import ClientSession, StdioServerParameters
+        from mcp.client.stdio import stdio_client
 
         def text_of(result) -> str:
             return " ".join(getattr(x, "text", "") for x in result.content)

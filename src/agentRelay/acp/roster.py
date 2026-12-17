@@ -14,11 +14,11 @@ import time
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from agentRelay.auth import current_principal
-from agentRelay.core.router import AgentRouter
+if TYPE_CHECKING:
+    from agentRelay.core.router import AgentRouter
 
 logger = logging.getLogger(__name__)
 # Set by the server for turns that come from OpenBot, never by a client.
@@ -221,6 +221,9 @@ class RosterBroker:
         return None
 
     def context(self, task_id: str) -> dict | None:
+        # The gateway imports this module too and must not load the web server.
+        from agentRelay.auth import current_principal
+
         p = current_principal.get()
         ch = self.channels.get(task_id)
         if not p or not ch or p.agent_id != ch.binding.agent or not ch.live():
