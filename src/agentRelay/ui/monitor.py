@@ -85,7 +85,7 @@ def exchange(task: Any, events: list, now: datetime) -> dict[str, Any]:
         phases = [("wait", "Until the reply" if not active else "Waiting", total)]
 
     return {
-        "task": task, "source": task.app or task.from_agent, "active": active,
+        "task": task, "source": task.sender, "active": active,
         "state": state, "problem": problem, "total": total,
         "phases": phases, "follow_up": any(x in task.instructions for x in FOLLOW_UPS),
         "events": events, "offset": offset,
@@ -194,7 +194,7 @@ async def overview(state: Any) -> dict[str, Any]:
             by_task.setdefault(key, []).append(event)
     now = datetime.now(UTC)
     rows = [exchange(t, by_task.get(t.id, []), now) for t in tasks]
-    traffic = {key for t in tasks for key in (t.app or t.from_agent, t.to_agent)}
+    traffic = {key for t in tasks for key in (t.sender, t.to_agent)}
 
     cards = []
     for agent in agents:

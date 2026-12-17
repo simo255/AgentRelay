@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_serializer
 
 AgentId = Literal["mausbot", "dots", "duet", "gemini", "muse"]
 ConnectionMode = Literal["mcp_push", "mcp_pull", "local_hub"]
@@ -56,13 +56,22 @@ class TaskRead(BaseModel):
     title: str
     instructions: str
     notify_origin: bool = True
-    # Only for the dashboard, never sent to agents.
+    # Agents and the dashboard see it as from_agent. The code keeps "mausbot" for every chat app.
     app: str | None = Field(default=None, exclude=True)
     status: str
     result: str | None = None
     error_message: str | None = None
     created_at: datetime
     updated_at: datetime
+
+    @property
+    def sender(self) -> str:
+        """The name to show for the sender: the chat app when it is not OpenMausBot."""
+        return self.app or self.from_agent
+
+    @field_serializer("from_agent")
+    def _show_sender(self, _value: str) -> str:
+        return self.sender
 
 
 class TaskSubmit(BaseModel):

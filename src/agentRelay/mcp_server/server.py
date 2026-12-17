@@ -62,6 +62,8 @@ def create_mcp_server(router: AgentRouter, roster: RosterBroker | None = None) -
             "AgentRelay is a bidirectional message/task router between "
             "OpenMausBot ('mausbot'), ChatGPT/OpenAI Dots ('dots'), Claude Duet ('duet'), "
             "Gemini Agent ('gemini') and Meta Muse ('muse').\n"
+            "Tasks from 'openbot' come from OpenBot, a chat app like OpenMausBot. Answer them with "
+            "task_submit. The mausbot_* tools then reach its bots. Never use it as `to_agent`.\n"
             "ROUTING RULES:\n"
             "- For a request to list available OpenMausBot colleagues, use mausbot_list_bots "
             "with the exact task ID and mausbot.turn_id from the matching task_list item. "
@@ -144,7 +146,9 @@ def create_mcp_server(router: AgentRouter, roster: RosterBroker | None = None) -
                 item["progress_required"] = PROGRESS_RULE
             if task["id"] in ids and (ctx := roster.context(task["id"])):
                 item["mausbot"] = ctx
-                item["reply_required"] = reply_route(ctx["scope"], task["to_agent"])
+                item["reply_required"] = reply_route(
+                    ctx["scope"], task["to_agent"], task["from_agent"]
+                )
             if task["id"] in ids and "[User update]" in task["instructions"]:
                 await router.repository.mark_listed(task["id"], task["instructions"])
         if ids:

@@ -13,11 +13,12 @@ PROGRESS_RULE = (
 )
 
 
-def reply_route(scope: str, agent: str = "dots") -> str:
+def reply_route(scope: str, agent: str = "dots", sender: str = "mausbot") -> str:
     """Sent once per turn, in task_list. The wake event only points there."""
     name, app = ("Meta", "Muse") if agent == "muse" else ("ZouDot", "Dots")
+    home = "OpenBot" if sender == "openbot" else "OpenMausBot"
     return (
-        f"{name} request from a {scope} OpenMausBot thread. Answer directly with task_submit, "
+        f"{name} request from a {scope} {home} thread. Answer directly with task_submit, "
         f"without asking for confirmation in {app}; put any question there too. Use only this "
         "thread's content. Contact another bot only if the message asks: mausbot_list_bots, "
         "mausbot_coordinate once, then submit a short note. The result returns as a new task "
@@ -63,7 +64,7 @@ class DotsBridge(BaseAgentBridge):
                 task_id=task.id,
                 title=task.title,
                 instructions=instructions,
-                from_agent=task.from_agent,
+                from_agent=task.sender,
             )
             if delivered:
                 return DispatchResult(

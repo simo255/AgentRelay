@@ -176,8 +176,8 @@ async def test_dots_asks_a_teammate_from_an_openbot_chat(app_instance, relay, op
             (item,) = await wait_for(live)
             task, turn = item["task"]["id"], item["mausbot"]["turn_id"]
             assert item["task"]["instructions"] == "Ask Shopper for milk"
-            # Standing instructions of cloud agents only accept this name.
-            assert item["task"]["from_agent"] == "mausbot" and "app" not in item["task"]
+            assert item["task"]["from_agent"] == "openbot" and "app" not in item["task"]
+            assert "OpenBot thread" in item["reply_required"]
 
             roster = await tools.mausbot_list_bots(task, turn)
             assert roster["bots"] == [{"id": "agent-1", "name": "Shopper"}]
@@ -331,3 +331,18 @@ async def test_old_database_gets_the_app_column(tmp_path):
     task = await AgentRelayRepository(sessions).create_task("mausbot", "duet", "t", "i")
     assert task.app is None
     await engine.dispose()
+
+
+@pytest.mark.parametrize("app, name", [("openbot", "openbot"), (None, "mausbot")])
+async def test_wake_event_names_the_app(app_instance, monkeypatch, app, name):
+    bridge, sent = app_instance.state.bridges["dots"], []
+
+    async def emit(**event):
+        sent.append(event["from_agent"])
+        return True
+
+    monkeypatch.setattr(type(bridge.event_manager), "has_active_session", True)
+    monkeypatch.setattr(bridge.event_manager, "emit_task_event", emit)
+    await app_instance.state.router.assign_task(
+        "mausbot", "dots", "t", "i", notify_origin=False, app=app)
+    assert sent == [name]
