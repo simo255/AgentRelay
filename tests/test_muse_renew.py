@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 spec = importlib.util.spec_from_file_location(
-    "renew", Path(__file__).parents[1] / "experiments/muse/renew.py"
+    "renew", Path(__file__).parents[1] / "integrations/muse/renew.py"
 )
 renew = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(renew)

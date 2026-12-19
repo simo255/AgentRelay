@@ -98,7 +98,7 @@ The **Setup** page of the dashboard shows the steps with your own address filled
 
 **Muse sleeps when idle.** By default, a scheduled check restarts its MCP watch. On Linux with systemd, a single owner can enable a temporary WebSocket client to wake Muse and deliver private messages directly. These messages share the account's primary conversation. Recognized group messages use MCP. The relay can fall back to the browser and MCP before sending. It never automatically replays a message if delivery is uncertain.
 
-The optional client relies on undocumented interfaces and a private session file. [Weekly renewal and OpenBot alerts](experiments/muse/README.md#optional-weekly-renewal-on-a-linux-vps) run independently of the relay. An expired or revoked login may require manual sign-in.
+The optional client relies on undocumented interfaces and a private session file. [Weekly renewal and OpenBot alerts](integrations/muse/README.md#optional-weekly-renewal-on-a-linux-vps) run independently of the relay. An expired or revoked login may require manual sign-in.
 
 ## Something is not working
 
@@ -108,9 +108,9 @@ The dashboard says what happened, why, and what to do. The full list is in [docs
 
 - The dashboard, API and MCP endpoint need a password, token or OAuth sign-in.
 - Each OAuth connection is tied to one agent. It cannot read or answer for another.
-- The only public data is a health check, OAuth discovery, and a counter with a random marker for Muse.
+- The only public data is a health check, OAuth discovery, a counter with a random marker for Muse, and files received from Muse. Each file has a long random link: anyone who has the link can open it.
 - The OpenMausBot or OpenBot token stays in memory in the local gateway. It never reaches the server, logs or database.
-- Finished messages and events are deleted after 90 days, and chat history 90 days after the last message. Change this with `RETENTION_DAYS`.
+- Finished messages, events and received files are deleted after 90 days, and chat history 90 days after the last message. Change this with `RETENTION_DAYS`.
 - Messages and replies are stored in plain text in your SQLite file. Protect your server and backups.
 
 Dots and Muse receive instructions from messages. Their prompts forbid risky actions, but prompts are not a guarantee: keep approvals on in those apps for anything sensitive. To report a vulnerability, see [SECURITY.md](SECURITY.md).

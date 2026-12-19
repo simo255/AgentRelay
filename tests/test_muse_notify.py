@@ -3,7 +3,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 spec = importlib.util.spec_from_file_location(
-    "notify", Path(__file__).parents[1] / "experiments/muse/notify.py"
+    "notify", Path(__file__).parents[1] / "integrations/muse/notify.py"
 )
 notify = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(notify)

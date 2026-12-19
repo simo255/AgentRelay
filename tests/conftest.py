@@ -22,6 +22,7 @@ def test_settings(tmp_path: Path) -> Settings:
         ui_username="test-ui-user",
         agent_api_tokens="dots=dots-only-token,duet=duet-only-token",
         oauth_state_path=str(tmp_path / "oauth_state.json"),
+        files_path=str(tmp_path / "files"),
         database_url=f"sqlite+aiosqlite:///{db_file.as_posix()}",
         mausbot_webhook_url="",
         mausbot_webhook_secret="mausbot-secret",

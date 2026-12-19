@@ -18,7 +18,7 @@ from agentRelay.bridges.muse_direct import (
 @pytest.fixture
 def direct(app_instance):
     state = app_instance.state
-    worker = MuseDirect(state.router, state.roster, "/unused")
+    worker = MuseDirect(state.router, state.roster, "/unused", state.files)
     state.router.muse_direct = worker
     return worker
 

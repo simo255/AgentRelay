@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
 import { MuseNativeGateway } from './src/main/muse-native/gateway'
-import { MUSE_STREAM_STOPPED, MuseChatChannel, streamChat } from './src/main/muse-native/chat'
+import { MUSE_STREAM_STOPPED, MuseChatChannel, streamChat, type MuseMediaPart } from './src/main/muse-native/chat'
+import { sendAnswer } from './files'
 import { recoverTurn } from './recover'
 import { follow } from './telemetry'
 
@@ -69,11 +70,8 @@ async function recover() {
     await readyGateway(gw, true, () => 0)
     const session = typeof sessionId === 'string' && sessionId ? sessionId : await primarySession(gw)
     for (let attempt = 0; attempt < 3; attempt++) {
-      const answer = await recoverTurn(gw, session, Number(startedAt) || 0)
-      if (answer) {
-        console.log(JSON.stringify({answer}))
-        return
-      }
+      const found = await recoverTurn(gw, session, Number(startedAt) || 0)
+      if (found && await sendAnswer(gw, session, found.text, found.media)) return
       if (attempt < 2) await delay(2000)
     }
     console.log(JSON.stringify({error: 'recover'}))
@@ -130,15 +128,18 @@ async function run() {
     const deadline = status
       ? AbortSignal.any([status.deadline, stop.signal])
       : AbortSignal.any([AbortSignal.timeout(90000), stop.signal])
+    const media = new Map<string, MuseMediaPart[]>()
     const result = await streamChat(gw, channel, {
       text: prompt, sessionId, nodeId: randomUUID(),
       onAck: () => { if (!production) console.log('ack', elapsed()) }
     }, update => {
+      if (update.media) media.set(update.messageId, update.media)
       if (!production && !first && update.text) console.log('first', first = elapsed())
     }, { deadline })
     if (production) {
-      if (!result.text.trim() || result.sessionId !== sessionId) throw Error()
-      console.log(JSON.stringify({answer: result.text}))
+      if (result.sessionId !== sessionId) throw Error()
+      const files = result.assistantMessageIds.flatMap(id => media.get(id) ?? [])
+      if (!await sendAnswer(gw, sessionId!, result.text, files)) throw Error()
       return
     }
     console.log('complete', elapsed(), 'exact', result.text.trim() === expected)
@@ -146,11 +147,8 @@ async function run() {
   } catch (e) {
     if (production && sessionId && startedAt && !stop.signal.aborted) {
       stage = 'recover'
-      const answer = await recoverTurn(gw, sessionId, startedAt).catch(() => '')
-      if (answer) {
-        console.log(JSON.stringify({answer}))
-        return
-      }
+      const found = await recoverTurn(gw, sessionId, startedAt).catch(() => undefined)
+      if (found && await sendAnswer(gw, sessionId, found.text, found.media)) return
     }
     throw e
   } finally {

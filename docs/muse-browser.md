@@ -7,7 +7,7 @@ Leave all three Muse path settings empty to use the MCP watch alone.
 
 ## Optional WebSocket delivery
 
-For a single owner's private chats, build the [WebSocket worker](../experiments/muse/README.md)
+For a single owner's private chats, build the [WebSocket worker](../integrations/muse/README.md)
 on Linux. Install the compiled `build/direct.cjs` as a read-only file along with
 the upstream MIT license. Set `MUSE_WS_BUNDLE` to the absolute path of the bundle,
 keep `MUSE_SESSION_PATH` and `MUSE_BROWSER_VENV` configured, then restart the relay.
@@ -30,6 +30,18 @@ dashboard is opened, AgentRelay can read the current usage at most every 30
 minutes. The Muse card then shows the percentage used, the plan, and the reset
 time. Alerts go out at 80%, 95% and 100%.
 
+### Images and files
+
+Images and files that Muse attaches arrive in the chat as links to AgentRelay.
+OpenMausBot and OpenBot show images in the reply. Other files are downloaded.
+The limits are 8 files per reply, 20 MB per file and 40 MB in total. If a file
+cannot be read, the reply still arrives and names the missing file.
+
+Files are stored in `FILES_PATH` (`./data/files` by default) and deleted after
+`RETENTION_DAYS`. Links use `HUB_BASE_URL` and need no sign-in, so that chat apps
+can show the images. They cannot be guessed, but anyone who has one can open it.
+This works only with WebSocket delivery, not with replies sent over MCP.
+
 Look for `Muse WS complete` in the service journal. Before sending, failures
 release the task to the existing MCP inbox and browser wake-up. After sending,
 AgentRelay first rereads the Muse conversation for a finished reply. It never
@@ -40,9 +52,9 @@ restart after ongoing turns finish to return to browser and MCP delivery.
 ## Browser setup
 
 For automatic cookie rotation while the login is valid, see
-[weekly renewal](../experiments/muse/README.md#optional-weekly-renewal-on-a-linux-vps).
+[weekly renewal](../integrations/muse/README.md#optional-weekly-renewal-on-a-linux-vps).
 The browser and WebSocket client reread the same file on each launch.
-With [OpenBot alerts](../experiments/muse/README.md#openbot-renewal-alerts)
+With [OpenBot alerts](../integrations/muse/README.md#openbot-renewal-alerts)
 configured, three failed checks trigger an alert. A verified recovery clears it.
 If you reconnect manually, also replace the private session file on the server.
 

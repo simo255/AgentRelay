@@ -50,7 +50,7 @@ packages = ["src/agentRelay"]
 
 [tool.hatch.build.targets.sdist]
 include = [
-    "/src/agentRelay", "/tests", "/docs", "/experiments/muse",
+    "/src/agentRelay", "/tests", "/docs", "/integrations/muse",
     "/README.md", "/LICENSE", "/pyproject.toml", "/.env.example",
 ]
 

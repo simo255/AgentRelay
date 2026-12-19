@@ -36,6 +36,8 @@ from agentRelay.core.router import CHAT_TIMEOUT, AgentRouter
 from agentRelay.db.database import create_engine_and_sessionmaker, init_db
 from agentRelay.db.models import utc_now
 from agentRelay.db.repository import AgentRelayRepository
+from agentRelay.files import FileStore
+from agentRelay.files import router as files_router
 from agentRelay.mcp_server.events import MCPEventManager
 from agentRelay.mcp_server.server import (
     MCPEventsMiddleware,
@@ -52,13 +54,15 @@ ABANDONED_CHECK_SEC = 300
 ABANDONED_AFTER_SEC = 7200
 
 
-async def purge_daily(repository: AgentRelayRepository, days: int) -> None:
+async def purge_daily(repository: AgentRelayRepository, files: FileStore, days: int) -> None:
     """Delete old data at startup, then once a day."""
     while True:
         try:
             tasks, events = await repository.purge(days)
             if tasks or events:
                 logger.info("Deleted %s tasks and %s events over %s days old", tasks, events, days)
+            if removed := await asyncio.to_thread(files.purge, days):
+                logger.info("Deleted %s files over %s days old", removed, days)
         except Exception:
             logger.exception("Cleanup of old data failed")
         await asyncio.sleep(PURGE_EVERY_SEC)
@@ -110,13 +114,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         event_bus=event_bus,
         bridges=bridges,
     )
+    files = FileStore(cfg.files_path, cfg.hub_base_url)
     roster = RosterBroker(
         agent_router, {"dots": cfg.zoudot_bot_id, "muse": cfg.muse_bot_id}
     )
     bridges["dots"].live_scope = roster.live_scope
     if cfg.muse_ws_bundle and cfg.muse_session_path:
         from agentRelay.bridges.muse_direct import MuseDirect
-        agent_router.muse_direct = MuseDirect(agent_router, roster, cfg.muse_ws_bundle)
+        agent_router.muse_direct = MuseDirect(
+            agent_router, roster, cfg.muse_ws_bundle, files
+        )
         bridges["muse"].quota_bundle = str(Path(cfg.muse_ws_bundle).with_name("quota.cjs"))
     mcp_bundle = create_mcp_server(agent_router, roster)
     mcp_asgi_app = build_streamable_http_app(mcp_bundle.server)
@@ -126,7 +133,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await init_db(engine, session_factory)
         jobs = [asyncio.create_task(close_abandoned_chats(agent_router))]
         if cfg.retention_days:
-            jobs.append(asyncio.create_task(purge_daily(repository, cfg.retention_days)))
+            jobs.append(asyncio.create_task(purge_daily(repository, files, cfg.retention_days)))
         if cfg.alerts_enabled and (cfg.mausbot_webhook_url or cfg.openbot_webhook_url):
             monitor = AlertMonitor(app.state)
             jobs.append(asyncio.create_task(monitor.run()))
@@ -158,6 +165,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.engine = engine
     app.state.session_factory = session_factory
     app.state.repository = repository
+    app.state.files = files
     app.state.event_bus = event_bus
     app.state.auth_manager = auth_manager
     app.state.mcp_event_manager = mcp_event_manager
@@ -189,6 +197,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(tasks_router)
     app.include_router(wake_router)
     app.include_router(turn_router)
+    app.include_router(files_router)
     app.include_router(ui_router)
 
     # Mount MCP Streamable HTTP server protected by Bearer / OAuth 2.1 middleware + MCP Events
