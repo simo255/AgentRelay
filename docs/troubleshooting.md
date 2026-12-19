@@ -142,6 +142,24 @@ AgentRelay could not use your muse.ai login to wake Muse. Messages wait for its 
 3. Send Muse a message. This warning goes away once the wake-up works.
 4. If it fails again, empty MUSE_SESSION_PATH in .env and restart AgentRelay.
 
+### Muse needs your approval
+
+Muse stopped before an action that only you can allow. AgentRelay never approves for you.
+
+**Why.** Muse asks before some actions, such as contacting a new site.
+
+1. Open Muse, read the request, then allow or refuse it.
+2. The chat continues by itself if you answer within 15 minutes.
+
+### Muse has used all of its quota
+
+Muse reported that it has no usage left, so it cannot answer for now.
+
+**Why.** Your Muse plan has a usage limit that resets over time.
+
+1. Open the settings of Muse to see when your usage resets.
+2. Send the message again after that. This warning goes away at the next reply.
+
 ### The connection expires soon
 
 This agent will lose access to AgentRelay within seven days.

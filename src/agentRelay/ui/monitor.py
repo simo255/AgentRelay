@@ -162,6 +162,8 @@ def agent_issue(agent_id: str, state: Any, has_traffic: bool) -> str | None:
         return login
     if agent_id == "muse" and state.bridges["muse"].refused:
         return "muse_wake_refused"
+    if agent_id == "muse" and state.bridges["muse"].out_of_credits:
+        return "muse_quota"
     if agent_id == "muse" and (state.settings.muse_bot_id or has_traffic):
         if not muse_watching(state):
             return "watch_stopped"

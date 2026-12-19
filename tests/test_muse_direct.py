@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from agentRelay.auth import AuthenticatedPrincipal
-from agentRelay.bridges.muse_direct import MuseDirect
+from agentRelay.bridges.muse_direct import APPROVAL, FAILURES, NO_CREDITS, NOTES, MuseDirect
 
 
 @pytest.fixture
@@ -103,3 +103,44 @@ async def test_burst_keeps_one_process_and_matches_replies(direct):
     await asyncio.gather(*direct.jobs.values())
     assert (await direct.router.repository.get_task(a.id)).result == "first"
     assert (await direct.router.repository.get_task(b.id)).result == "second"
+
+
+async def test_status_reaches_the_chat_and_approval_alerts_once(direct):
+    repo = direct.router.repository
+    direct.on_approval = AsyncMock()
+    proc = process(
+        b'{"ready":true}', b'{"progress":"working","text":"is working"}',
+        b'{"progress":"working","text":"Checking weather"}',
+        b'{"progress":"needs_approval","text":"Needs approval"}',
+        b'{"progress":"responding","text":""}', b'{"answer":"Sunny"}',
+    )
+    direct._open = AsyncMock(return_value=proc)
+    task = await send(direct)
+    await asyncio.gather(*direct.jobs.values())
+    assert await repo.progress_notes(task.id) == [
+        "Muse is working", "Checking weather", NOTES[APPROVAL], "Muse is working"]
+    assert (await repo.get_task(task.id)).result == "Sunny"
+    direct.on_approval.assert_awaited_once()
+
+
+async def test_status_never_hides_what_muse_wrote(direct):
+    repo = direct.router.repository
+    task = await repo.create_task("mausbot", "muse", "Test", "Hello")
+    await direct.router.report_progress(task.id, "muse", "Comparing three flights")
+    shown = []
+    for code in ("working", APPROVAL, "working"):
+        direct.activity = code
+        await direct._status(task, "is working", shown)
+    assert await repo.progress_notes(task.id) == [
+        "Comparing three flights", NOTES[APPROVAL], "Muse is working"]
+
+
+@pytest.mark.parametrize("code, quota", [(APPROVAL, False), (NO_CREDITS, True)])
+async def test_failure_says_what_blocked_muse(direct, code, quota):
+    proc = process(b'{"ready":true}', b'{"progress":"%s"}' % code.encode(), b'{"error":"message"}')
+    direct._open = AsyncMock(return_value=proc)
+    task = await send(direct)
+    await asyncio.gather(*direct.jobs.values())
+    assert (await direct.router.repository.get_task(task.id)).error_message == FAILURES[code]
+    assert direct.router.bridges["muse"].out_of_credits is quota
+    proc.stdin.write.assert_called_once()

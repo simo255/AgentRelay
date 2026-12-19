@@ -129,3 +129,21 @@ async def test_lost_subscription_waits_then_reminds_daily(app_instance, hook, mo
         await session.commit()
     await monitor.check()
     assert len(hook.sent) == 2
+
+
+async def test_muse_approval_and_quota(app_instance, hook):
+    state = app_instance.state
+    monitor = AlertMonitor(state)
+    task = await state.repository.create_task("mausbot", "muse", "Book", "private text")
+    await monitor.approval_needed(task)
+    await monitor.approval_needed(task)
+    assert len(hook.sent) == 1
+    assert "“Book”: Muse needs your approval" in hook.sent[0]["message"]
+    assert "private text" not in hook.sent[0]["message"]
+
+    state.bridges["muse"].out_of_credits = True
+    assert agent_issue("muse", state, True) == "muse_quota"
+    await monitor.check()
+    await monitor.check()
+    assert len(hook.sent) == 2
+    assert "used all of its quota" in hook.sent[1]["message"]

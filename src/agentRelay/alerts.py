@@ -55,8 +55,17 @@ class AlertMonitor:
     async def check(self) -> None:
         """Send every new problem in one message. A failed send is tried again at the next check."""
         alerts = [a for a in await self._current() if await self._due(a)]
-        if not alerts:
-            return
+        if alerts:
+            await self._send(alerts)
+
+    async def approval_needed(self, task: Any) -> None:
+        """Muse waits for the user, so do not wait for the next check."""
+        alert = Alert(f"task:{task.id}:approval", "muse_approval",
+                      f"Muse, message “{task.title[:80]}”", task.id)
+        if await self._due(alert):
+            await self._send([alert])
+
+    async def _send(self, alerts: list[Alert]) -> None:
         text = "\n\n".join(alert.text() for alert in alerts)
         # One app is enough: a retry for the other would repeat the alert in the first.
         sent = await asyncio.gather(
@@ -105,6 +114,9 @@ class AlertMonitor:
                     self._broken_since.pop(agent.id, None)
             if agent.id == "muse" and self.state.bridges["muse"].refused:
                 found.append(Alert("muse:muse_wake_refused", "muse_wake_refused",
+                                   agent.display_name, repeat_sec=REMIND_SEC))
+            if agent.id == "muse" and self.state.bridges["muse"].out_of_credits:
+                found.append(Alert("muse:muse_quota", "muse_quota",
                                    agent.display_name, repeat_sec=REMIND_SEC))
 
         now = datetime.now(UTC)

@@ -126,7 +126,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if cfg.retention_days:
             jobs.append(asyncio.create_task(purge_daily(repository, cfg.retention_days)))
         if cfg.alerts_enabled and (cfg.mausbot_webhook_url or cfg.openbot_webhook_url):
-            jobs.append(asyncio.create_task(AlertMonitor(app.state).run()))
+            monitor = AlertMonitor(app.state)
+            jobs.append(asyncio.create_task(monitor.run()))
+            if agent_router.muse_direct:
+                agent_router.muse_direct.on_approval = monitor.approval_needed
         async with mcp_bundle.server.session_manager.run(), roster.listen(cfg.zoudot_socket):
             try:
                 yield

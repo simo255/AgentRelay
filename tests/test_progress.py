@@ -72,7 +72,7 @@ async def test_notes_are_private_short_and_limited(client, app_instance):
     bundle, repo = app_instance.state.mcp_bundle, app_instance.state.repository
     task_id = await _task(app_instance)
     url = f"/api/tasks/{task_id}/progress"
-    assert (await client.get(url, headers=DOTS)).json() == {"note": None}
+    assert (await client.get(url, headers=DOTS)).json() == {"note": None, "count": 0}
     with pytest.raises(ToolError, match="not found"):
         await bundle.task_progress(task_id=task_id, agent_id="duet", note="x")
     with pytest.raises(ToolError, match="empty"):
@@ -113,3 +113,23 @@ async def test_dashboard_shows_the_note(client, app_instance, quiet_sec, stuck):
                             auth=("test-ui-user", "test-admin-password"))
     assert "<p>Reading &lt;b&gt;</p>" in page.text
     assert ("has not replied" in page.text) is stuck
+
+
+async def test_waiting_for_a_note_ends_as_soon_as_it_arrives(client, app_instance):
+    bundle = app_instance.state.mcp_bundle
+    task_id = await _task(app_instance)
+
+    async def ask(seen):
+        url = f"/api/tasks/{task_id}/progress?seen={seen}&wait=20"
+        return (await asyncio.wait_for(client.get(url, headers=DOTS), 5)).json()
+
+    waiting = asyncio.create_task(ask(0))
+    await asyncio.sleep(0.05)
+    assert not waiting.done()
+    await bundle.task_progress(task_id=task_id, agent_id="dots", note="Searching")
+    assert await waiting == {"note": "Searching", "count": 1}
+    # A finished task must not hold the request.
+    waiting = asyncio.create_task(ask(1))
+    await asyncio.sleep(0.05)
+    await app_instance.state.router.cancel_task(task_id)
+    assert (await waiting)["count"] == 1

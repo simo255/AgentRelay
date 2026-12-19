@@ -40,6 +40,8 @@ class MuseBridge(InboxBridge):
         self.woken_at: float | None = None
         # True when the last wake-up failed in a way that only the user can fix.
         self.refused = False
+        # True from the moment Muse reports no quota left, until its next reply.
+        self.out_of_credits = False
 
     @property
     def retry_wake(self) -> bool:

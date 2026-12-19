@@ -17,7 +17,16 @@ This sends chat text into the account's primary Muse conversation. All such
 turns share its history. Do not enable it for different users sharing an account.
 The relay serializes direct messages. A recognized group turn stays on MCP.
 The client attempts the VM wake and retries temporary gateway errors before
-sending. Each transient unit has a 192 MiB limit and a 160 second deadline.
+sending. Each transient unit has a 192 MiB limit and a 25 minute hard deadline.
+A turn ends after about two minutes without any status from Muse.
+
+The chat shows the status Muse reports, such as "Checking weather", as soon as it
+arrives. When Muse asks for an approval, the chat says so, an alert goes to OpenBot
+or OpenMausBot if [alerts](setup.md#openbot) are configured, and the relay waits up
+to 15 minutes. Approve or refuse in Muse: AgentRelay never decides. Other private
+Muse messages wait during that time. An alert is also sent when Muse reports that
+its quota is used up. The percentage used is not available, because muse.ai refuses
+that request from a server.
 
 Look for `Muse WS complete` in the service journal. Before sending, failures
 release the task to the existing MCP inbox and browser wake-up. After sending,

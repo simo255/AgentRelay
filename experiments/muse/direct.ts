@@ -4,6 +4,7 @@ import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
 import { MuseNativeGateway } from './src/main/muse-native/gateway'
 import { MuseChatChannel, streamChat } from './src/main/muse-native/chat'
+import { follow } from './telemetry'
 
 let stage = 'connect'
 async function run() {
@@ -38,6 +39,7 @@ async function run() {
   })
   const channel = new MuseChatChannel(gw)
   let first = 0
+  const status = production ? follow(channel, data => console.log(JSON.stringify(data))) : undefined
   try {
     // A sleeping VM may accept a wake before its gateway is ready.
     // No message has been submitted here. Never replay a chat turn.
@@ -71,12 +73,13 @@ async function run() {
       if (typeof prompt !== 'string' || !prompt.trim()) throw Error()
     }
     stage = 'message'
+    if (sessionId) status?.start(sessionId)
     const result = await streamChat(gw, channel, {
       text: prompt, sessionId, nodeId: randomUUID(), canCancel: () => false,
       onAck: () => { if (!production) console.log('ack', elapsed()) }
     }, update => {
       if (!production && !first && update.text) console.log('first', first = elapsed())
-    }, { timeoutMs: production ? 125000 : 90000 })
+    }, status ? { deadline: status.deadline } : { timeoutMs: 90000 })
     if (production) {
       if (!result.text.trim() || result.sessionId !== sessionId) throw Error()
       console.log(JSON.stringify({answer: result.text}))
@@ -86,6 +89,7 @@ async function run() {
     if (result.text.trim() !== expected) process.exitCode = 2
   } finally {
     input.close()
+    status?.stop()
     channel.stop()
     gw.close()
   }

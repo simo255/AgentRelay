@@ -340,6 +340,25 @@ class AgentRouter:
                 )
         return True
 
+    async def wait_for_progress(
+        self, task_id: str, seen: int = 0, timeout_sec: float = 0.0
+    ) -> list[str]:
+        """Return the notes of a task, as soon as there are more than `seen`."""
+        deadline = time.monotonic() + timeout_sec
+        async with self.event_bus.subscribe() as queue:
+            notes = await self.repository.progress_notes(task_id)
+            while len(notes) <= seen and (remaining := deadline - time.monotonic()) > 0:
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=remaining)
+                except TimeoutError:
+                    break
+                if event.payload.get("task_id") != task_id:
+                    continue
+                if event.event_type == "task_completed":
+                    break
+                notes = await self.repository.progress_notes(task_id)
+        return notes
+
     async def submit_task(
         self,
         task_id: str,

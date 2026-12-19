@@ -72,11 +72,13 @@ async def get_task(task: TaskRead = Depends(_readable_task)) -> TaskRead:
 @router.get("/tasks/{task_id}/progress")
 async def get_progress(
     task: TaskRead = Depends(_readable_task),
+    seen: int = Query(default=0, ge=0),
+    wait: float = Query(default=0.0, ge=0.0, le=30.0),
     agent_router: AgentRouter = Depends(_get_router),
-) -> dict[str, str | None]:
-    """Return the latest note of the agent working on the task."""
-    notes = await agent_router.repository.progress_notes(task.id)
-    return {"note": notes[-1] if notes else None}
+) -> dict[str, str | int | None]:
+    """Return the latest note of the agent, after waiting for one the caller has not seen."""
+    notes = await agent_router.wait_for_progress(task.id, seen, wait)
+    return {"note": notes[-1] if notes else None, "count": len(notes)}
 
 
 @router.post("/tasks", status_code=201)

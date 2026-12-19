@@ -283,17 +283,20 @@ class ACPGateway:
             await self._emit_text_chunk(sid, line)
             await self._reply(req_id, {"stopReason": "end_turn"})
 
-    async def _read_note(self, client: httpx.AsyncClient, task_id: str) -> str | None:
-        """Return what the agent says it is doing. Progress must never end a chat."""
+    async def _read_note(
+        self, client: httpx.AsyncClient, task_id: str, seen: int, wait: float
+    ) -> dict[str, Any]:
+        """Wait for a new note about the work of the agent. Progress must never end a chat."""
         try:
             resp = await client.get(
                 f"{self.base_url}/api/tasks/{task_id}/progress",
+                params={"seen": seen, "wait": round(wait, 2)},
                 headers=self._headers(),
-                timeout=5.0,
+                timeout=wait + 5.0,
             )
-            return resp.json().get("note") if resp.status_code == 200 else None
+            return dict(resp.json()) if resp.status_code == 200 else {}
         except (httpx.HTTPError, ValueError):
-            return None
+            return {}
 
     async def _progress(
         self, client: httpx.AsyncClient, sid: str, task_id: str, target: str
@@ -302,26 +305,32 @@ class ACPGateway:
 
         OpenMausBot reads the title of a step only when it starts, so renaming one shows nothing.
         """
-        await asyncio.sleep(PROGRESS_DELAY)
-        title, shown_at, count = "", 0.0, 0
+        title, count, seen = "", 0, 0
+        # When to show something even without a new note.
+        due = time.monotonic() + PROGRESS_DELAY
         while True:
+            wait = max(0.0, due - time.monotonic())
+            answer = await self._read_note(client, task_id, seen, wait)
+            seen = answer.get("count", seen)
+            now = time.monotonic()
             # Keep the current step when the server cannot be reached.
-            note = await self._read_note(client, task_id)
-            wanted = note or title or f"Waiting for {target}"
+            wanted = answer.get("note") or title or (f"Waiting for {target}" if now >= due else "")
             if len(wanted) > MAX_STEP_TITLE:
                 wanted = wanted[: MAX_STEP_TITLE - 1].rstrip() + "…"
-            now = time.monotonic()
             if wanted != title:
                 if previous := self._open_steps.get(task_id):
                     await self._tool_status(sid, previous, "completed", title)
                 step = f"{task_id}-{count}"
                 self._open_steps[task_id] = step
                 await self._tool_status(sid, step, "in_progress", wanted, True)
-                title, shown_at, count = wanted, now, count + 1
-            elif now - shown_at >= PROGRESS_UPDATE_SEC:
-                await self._tool_status(sid, self._open_steps[task_id], "in_progress", title)
-                shown_at = now
-            await asyncio.sleep(PROGRESS_POLL_SEC)
+                title, count, due = wanted, count + 1, now + PROGRESS_UPDATE_SEC
+            elif now >= due:
+                if title:
+                    await self._tool_status(sid, self._open_steps[task_id], "in_progress", title)
+                due = now + PROGRESS_UPDATE_SEC
+            else:
+                # The server is older or unreachable, so it did not wait.
+                await asyncio.sleep(min(PROGRESS_POLL_SEC, due - now))
 
     async def _tool_status(
         self, sid: str, step_id: str, status: str, title: str, first: bool = False

@@ -130,6 +130,24 @@ PROBLEMS: dict[str, Problem] = {
             "If it fails again, empty MUSE_SESSION_PATH in .env and restart AgentRelay.",
         ),
     ),
+    "muse_approval": Problem(
+        "Muse needs your approval",
+        "Muse stopped before an action that only you can allow. AgentRelay never approves for you.",
+        "Muse asks before some actions, such as contacting a new site.",
+        (
+            "Open Muse, read the request, then allow or refuse it.",
+            "The chat continues by itself if you answer within 15 minutes.",
+        ),
+    ),
+    "muse_quota": Problem(
+        "Muse has used all of its quota",
+        "Muse reported that it has no usage left, so it cannot answer for now.",
+        "Your Muse plan has a usage limit that resets over time.",
+        (
+            "Open the settings of Muse to see when your usage resets.",
+            "Send the message again after that. This warning goes away at the next reply.",
+        ),
+    ),
     "login_expiring": Problem(
         "The connection expires soon",
         "This agent will lose access to AgentRelay within seven days.",

@@ -12,6 +12,22 @@ from agentRelay.bridges.dots_bridge import PROGRESS_RULE
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
+APPROVAL = "needs_approval"
+NO_CREDITS = "out_of_credits"
+NOTES = {
+    APPROVAL: "🔐 Muse needs your approval. Open Muse to continue.",
+    NO_CREDITS: "Muse has used all of its quota.",
+}
+FAILURES = {
+    APPROVAL: "Muse still needs your approval. Open Muse before resending.",
+    NO_CREDITS: "Muse has used all of its quota. Try again once it resets.",
+}
+# The worker stops first. These limits only matter when it hangs.
+QUIET_SEC = 130
+APPROVAL_SEC = 910
+# Leaves room for the notes that Muse writes itself.
+MAX_STATUS_NOTES = 20
+
 
 class MuseDirect:
     def __init__(self, router, roster, bundle: str):
@@ -20,6 +36,11 @@ class MuseDirect:
         self.bundle = Path(bundle)
         self.jobs = {}
         self.slot = asyncio.Lock()
+        # Set by the application when alerts are on.
+        self.on_approval = None
+        self.alerts = set()
+        # Last status of the turn that holds the slot.
+        self.activity = ""
 
     def start(self, task):
         job = asyncio.create_task(self._run(task))
@@ -32,7 +53,7 @@ class MuseDirect:
             job.cancel()
 
     async def close(self):
-        jobs = list(self.jobs.values())
+        jobs = [*self.jobs.values(), *self.alerts]
         for job in jobs:
             job.cancel()
         await asyncio.gather(*jobs, return_exceptions=True)
@@ -44,7 +65,7 @@ class MuseDirect:
         proc = await asyncio.create_subprocess_exec(
             "systemd-run", "--quiet", "--pipe", "--wait", "--collect", "--unit", unit,
             "-p", "DynamicUser=yes", "-p", "PrivateTmp=yes", "-p", "ProtectHome=yes",
-            "-p", "MemoryMax=192M", "-p", "RuntimeMaxSec=160", "-p", "NoNewPrivileges=yes",
+            "-p", "MemoryMax=192M", "-p", "RuntimeMaxSec=1500", "-p", "NoNewPrivileges=yes",
             "/usr/bin/node", str(self.bundle), "--worker", stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, limit=2**20,
         )
@@ -90,11 +111,46 @@ class MuseDirect:
             if current and current.status == "queued":
                 await self.router.dispatch(current)
 
+    async def _answer(self, task, proc):
+        shown = []
+        while True:
+            async with asyncio.timeout(APPROVAL_SEC if self.activity == APPROVAL else QUIET_SEC):
+                reply = json.loads(await proc.stdout.readline())
+            if "progress" not in reply:
+                answer = reply.get("answer")
+                if not isinstance(answer, str) or not answer.strip():
+                    raise ValueError()
+                return answer
+            self.activity = reply["progress"]
+            try:
+                await self._status(task, str(reply.get("text") or ""), shown)
+            except Exception as exc:
+                logger.warning("Muse status not shown: %s", type(exc).__name__)
+
+    async def _status(self, task, text, shown):
+        """Show what Muse is doing. What it wrote itself with task_progress says more."""
+        code = self.activity
+        if code == NO_CREDITS:
+            self.router.bridges["muse"].out_of_credits = True
+        if code not in NOTES:
+            notes = await self.router.repository.progress_notes(task.id)
+            if len(shown) >= MAX_STATUS_NOTES or notes and notes[-1] not in shown:
+                return
+        text = " ".join(text.split()) or "is working"
+        note = NOTES.get(code) or (f"Muse {text}" if text.startswith("is ") else text)[:80]
+        if await self.router.report_progress(task.id, "muse", note):
+            shown.append(note)
+        if code == APPROVAL and self.on_approval:
+            job = asyncio.create_task(self.on_approval(task))
+            self.alerts.add(job)
+            job.add_done_callback(self.alerts.discard)
+
     async def _turn(self, task):
         start = time.monotonic()
         unit = "muse-turn-" + uuid4().hex
         proc = None
         sent = False
+        self.activity = ""
         try:
             async with asyncio.timeout(32):
                 proc = await self._open(unit)
@@ -110,11 +166,8 @@ class MuseDirect:
                 proc.stdin.write(payload)
                 proc.stdin.close()
             logger.info("Muse WS sent after %.2fs", time.monotonic() - start)
-            async with asyncio.timeout(130):
-                reply = json.loads(await proc.stdout.readline())
-                answer = reply.get("answer")
-                if not isinstance(answer, str) or not answer.strip():
-                    raise ValueError()
+            answer = await self._answer(task, proc)
+            self.router.bridges["muse"].out_of_credits = False
             await self.router.submit_task(task.id, "muse", answer)
             logger.info("Muse WS complete in %.2fs", time.monotonic() - start)
         except Exception as exc:
@@ -123,7 +176,8 @@ class MuseDirect:
                 await self._fallback(task)
             else:
                 await self.router.cancel_task(
-                    task.id, "Muse delivery uncertain. Check Muse before resending."
+                    task.id, FAILURES.get(
+                        self.activity, "Muse delivery uncertain. Check Muse before resending.")
                 )
         finally:
             if proc is not None:

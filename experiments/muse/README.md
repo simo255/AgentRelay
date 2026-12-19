@@ -14,7 +14,7 @@ may appear in the account's Muse conversation. Do not run during an active turn.
 ## Build outside the Python application
 
 Use Node 22 and a new directory named `.muse-prototype` under the relay install.
-Copy `bench.py`, `direct.ts`, `refresh.ts`, `renew.py`, `notify.py`, and
+Copy `bench.py`, `direct.ts`, `telemetry.ts`, `refresh.ts`, `renew.py`, `notify.py`, and
 the `muse-renew.*` and `muse-alert.*` units there, then run these commands inside it.
 The [upstream Muse client](https://api.github.com/repositories/1444179327)
 is identified by its stable GitHub repository ID and pinned commit below.
