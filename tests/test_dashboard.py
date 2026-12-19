@@ -81,6 +81,18 @@ async def test_exchange_names_consulted_bots(panel, app_instance):
     assert "asked Shopper" in await panel("exchange/" + task.id)
 
 
+async def test_dashboard_shows_cached_muse_quota(panel, app_instance):
+    state = app_instance.state
+    await state.repository.create_task("mausbot", "muse", "Hello", "Hi")
+    state.bridges["muse"].quota = {
+        "percent": 82, "plan": "Muse Free", "reset": time.time() + 7200,
+        "status": "SUFFICIENT", "topup": None, "topup_label": None,
+    }
+    html = await panel()
+    assert "82% used" in html and "Muse Free" in html
+    assert "Muse has used most of its quota" in html
+
+
 async def test_muse_watch_status(panel, client, app_instance):
     app_instance.state.settings.muse_bot_id = "bot"
     app_instance.state.started_at = time.monotonic() - 500

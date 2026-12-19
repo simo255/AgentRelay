@@ -135,10 +135,11 @@ async def test_muse_approval_and_quota(app_instance, hook):
     state = app_instance.state
     monitor = AlertMonitor(state)
     task = await state.repository.create_task("mausbot", "muse", "Book", "private text")
-    await monitor.approval_needed(task)
-    await monitor.approval_needed(task)
+    await monitor.approval_needed(task, "Allow api.github.com")
+    await monitor.approval_needed(task, "Allow api.github.com")
     assert len(hook.sent) == 1
     assert "“Book”: Muse needs your approval" in hook.sent[0]["message"]
+    assert "Allow api.github.com" in hook.sent[0]["message"]
     assert "private text" not in hook.sent[0]["message"]
 
     state.bridges["muse"].out_of_credits = True
@@ -147,3 +148,13 @@ async def test_muse_approval_and_quota(app_instance, hook):
     await monitor.check()
     assert len(hook.sent) == 2
     assert "used all of its quota" in hook.sent[1]["message"]
+
+    state.bridges["muse"].out_of_credits = False
+    state.bridges["muse"].quota = {
+        "percent": 96, "plan": "Muse Free", "reset": time.time() + 3600,
+        "status": "SUFFICIENT", "topup": None, "topup_label": None,
+    }
+    await monitor.check()
+    await monitor.check()
+    assert len(hook.sent) == 3
+    assert "close to its quota limit" in hook.sent[2]["message"]

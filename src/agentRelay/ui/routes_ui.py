@@ -25,6 +25,7 @@ router = APIRouter(prefix="/ui", tags=["ui"], dependencies=[Depends(require_ui_a
 @router.get("/", response_class=HTMLResponse)
 async def dashboard_page(request: Request) -> HTMLResponse:
     state = request.app.state
+    await state.bridges["muse"].refresh_quota()
     ctx = await overview(state)
     # Show the address used to open the dashboard: a server can have several names.
     ctx["guides"] = guides(resolve_base_url(
@@ -35,6 +36,7 @@ async def dashboard_page(request: Request) -> HTMLResponse:
 
 @router.get("/partials/exchanges", response_class=HTMLResponse)
 async def exchanges_panel(request: Request) -> HTMLResponse:
+    await request.app.state.bridges["muse"].refresh_quota()
     return templates.TemplateResponse(request, "exchanges.html", await overview(request.app.state))
 
 

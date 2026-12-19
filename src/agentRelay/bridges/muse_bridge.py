@@ -42,6 +42,12 @@ class MuseBridge(InboxBridge):
         self.refused = False
         # True from the moment Muse reports no quota left, until its next reply.
         self.out_of_credits = False
+        # Last successful usage snapshot. Refreshed at most every 30 minutes, after a Muse turn
+        # or when the dashboard is opened.
+        self.quota: dict | None = None
+        self.quota_at = 0.0
+        self.quota_bundle = ""
+        self._quota_lock = asyncio.Lock()
 
     @property
     def retry_wake(self) -> bool:
@@ -131,6 +137,72 @@ class MuseBridge(InboxBridge):
         if self.worker and not self.worker.done():
             self.worker.cancel()
             await asyncio.gather(self.worker, return_exceptions=True)
+
+    async def refresh_quota(self) -> None:
+        """Read Muse usage at most every 30 minutes. A failed read keeps the last snapshot."""
+        if not self.session_path or not self.quota_bundle:
+            return
+        if self.quota and time.monotonic() - self.quota_at < 1800:
+            return
+        async with self._quota_lock:
+            if self.quota and time.monotonic() - self.quota_at < 1800:
+                return
+            snapshot = await self._read_quota()
+            if snapshot is None:
+                return
+            self.quota = snapshot
+            self.quota_at = time.monotonic()
+            if snapshot.get("percent", 0) >= 100 or snapshot.get("status") == "EXHAUSTED":
+                self.out_of_credits = True
+            elif snapshot.get("percent", 0) < 100:
+                self.out_of_credits = False
+
+    async def _read_quota(self) -> dict | None:
+        bundle = Path(self.quota_bundle)
+        if not bundle.is_absolute() or not bundle.is_file():
+            return None
+        try:
+            _, cookie = self._session()
+        except (OSError, ValueError):
+            return None
+        proc = await asyncio.create_subprocess_exec(
+            "systemd-run", "--quiet", "--pipe", "--wait", "--collect",
+            "-p", "DynamicUser=yes", "-p", "PrivateTmp=yes", "-p", "ProtectHome=yes",
+            "-p", "MemoryMax=192M", "-p", "RuntimeMaxSec=45", "-p", "NoNewPrivileges=yes",
+            "/usr/bin/node", str(bundle),
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        try:
+            stdout, _ = await asyncio.wait_for(
+                proc.communicate((json.dumps({"cookie": cookie}) + "\n").encode()), 50
+            )
+        except TimeoutError:
+            proc.kill()
+            await proc.wait()
+            logger.warning("Muse quota read timed out")
+            return None
+        if proc.returncode:
+            logger.warning("Muse quota read failed")
+            return None
+        try:
+            data = json.loads(stdout.decode() or "null")
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(data, dict) or not isinstance(data.get("percent"), int):
+            return None
+        percent = max(0, min(100, data["percent"]))
+        reset = data.get("reset")
+        return {
+            "percent": percent,
+            "reset": reset if isinstance(reset, (int, float)) else None,
+            "plan": data["plan"] if isinstance(data.get("plan"), str) else None,
+            "status": data["status"] if isinstance(data.get("status"), str) else None,
+            "topup": data["topup"] if isinstance(data.get("topup"), (int, float)) else None,
+            "topup_label": (
+                data["topup_label"] if isinstance(data.get("topup_label"), str) else None
+            ),
+        }
 
     async def _watch_browser(self) -> None:
         """Share one client across a burst. A recent poll may precede sleep."""

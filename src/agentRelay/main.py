@@ -8,6 +8,7 @@ import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import timedelta
+from pathlib import Path
 
 from fastapi import Depends, FastAPI
 from fastapi.responses import RedirectResponse
@@ -116,6 +117,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     if cfg.muse_ws_bundle and cfg.muse_session_path:
         from agentRelay.bridges.muse_direct import MuseDirect
         agent_router.muse_direct = MuseDirect(agent_router, roster, cfg.muse_ws_bundle)
+        bridges["muse"].quota_bundle = str(Path(cfg.muse_ws_bundle).with_name("quota.cjs"))
     mcp_bundle = create_mcp_server(agent_router, roster)
     mcp_asgi_app = build_streamable_http_app(mcp_bundle.server)
 

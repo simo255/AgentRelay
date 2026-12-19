@@ -148,17 +148,35 @@ Muse stopped before an action that only you can allow. AgentRelay never approves
 
 **Why.** Muse asks before some actions, such as contacting a new site.
 
-1. Open Muse, read the request, then allow or refuse it.
+1. Read the request in the chat or in Muse, then allow or refuse it in Muse.
 2. The chat continues by itself if you answer within 15 minutes.
 
-### Muse has used all of its quota
+### Muse has used most of its quota
 
-Muse reported that it has no usage left, so it cannot answer for now.
+Muse has used at least 80% of its current usage allowance.
 
 **Why.** Your Muse plan has a usage limit that resets over time.
 
-1. Open the settings of Muse to see when your usage resets.
-2. Send the message again after that. This warning goes away at the next reply.
+1. Open the Muse card on the dashboard to see the percentage and reset time.
+2. Keep heavier work for after the reset if you still need Muse today.
+
+### Muse is close to its quota limit
+
+Muse has used at least 95% of its current usage allowance.
+
+**Why.** Your Muse plan has a usage limit that resets over time.
+
+1. Open the Muse card on the dashboard to see the percentage and reset time.
+2. Wait for the reset before sending more Muse work if you can.
+
+### Muse has used all of its quota
+
+Muse has no usage left, so it cannot answer for now.
+
+**Why.** Your Muse plan has a usage limit that resets over time.
+
+1. Open the Muse card on the dashboard to see when usage resets.
+2. Send the message again after that. The warning goes away once usage is available.
 
 ### The connection expires soon
 

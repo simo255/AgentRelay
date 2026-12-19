@@ -150,6 +150,39 @@ def agent_status(agent: AgentRead, state: Any) -> AgentStatus:
     return "asleep"
 
 
+def quota_issue(state: Any) -> str | None:
+    """Return a Muse quota warning from the last snapshot, if usage is high."""
+    quota = state.bridges["muse"].quota
+    percent = quota.get("percent") if quota else None
+    if state.bridges["muse"].out_of_credits or (percent is not None and percent >= 100):
+        return "muse_quota"
+    if percent is not None and percent >= 95:
+        return "muse_quota_critical"
+    if percent is not None and percent >= 80:
+        return "muse_quota_high"
+    return None
+
+
+def quota_text(quota: dict | None) -> str | None:
+    """Short dashboard line for the last Muse usage snapshot."""
+    if not quota:
+        return None
+    parts = [f"{quota['percent']}% used"]
+    if quota.get("plan"):
+        parts.append(quota["plan"])
+    reset = quota.get("reset")
+    if isinstance(reset, (int, float)):
+        left = reset / 1000 - time.time() if reset > 10**12 else reset - time.time()
+        if left > 0:
+            parts.append(
+                f"resets in {int(left // 3600)} h" if left >= 3600
+                else f"resets in {max(1, int(left // 60))} min"
+            )
+    if quota.get("topup_label"):
+        parts.append(quota["topup_label"])
+    return " · ".join(parts)
+
+
 def agent_issue(agent_id: str, state: Any, has_traffic: bool) -> str | None:
     """Return the first connection problem of an agent, most blocking first."""
     login, _ = login_issue(agent_id, state)
@@ -162,8 +195,8 @@ def agent_issue(agent_id: str, state: Any, has_traffic: bool) -> str | None:
         return login
     if agent_id == "muse" and state.bridges["muse"].refused:
         return "muse_wake_refused"
-    if agent_id == "muse" and state.bridges["muse"].out_of_credits:
-        return "muse_quota"
+    if agent_id == "muse" and (issue := quota_issue(state)):
+        return issue
     if agent_id == "muse" and (state.settings.muse_bot_id or has_traffic):
         if not muse_watching(state):
             return "watch_stopped"
@@ -185,7 +218,7 @@ def openbot_card(tasks: list, state: Any) -> dict[str, Any]:
         status = "active"
     agent = AgentSummary(id="openbot", display_name=APPS["openbot"], connection_mode="local_hub",
                          status=status, last_seen_at=seen)
-    return {"agent": agent, "issue": None, "seen": status != "disconnected"}
+    return {"agent": agent, "issue": None, "seen": status != "disconnected", "quota": None}
 
 
 async def overview(state: Any) -> dict[str, Any]:
@@ -210,7 +243,8 @@ async def overview(state: Any) -> dict[str, Any]:
             manager and (manager.event_webhook_url or manager.subscriptions))
         seen = agent.id in traffic or agent.last_seen_at or agent.pending_tasks or configured
         issue = agent_issue(agent.id, state, agent.id in traffic) if seen else None
-        cards.append({"agent": agent, "issue": issue, "seen": bool(seen)})
+        quota = quota_text(state.bridges["muse"].quota) if agent.id == "muse" else None
+        cards.append({"agent": agent, "issue": issue, "seen": bool(seen), "quota": quota})
     cards.append(openbot_card(tasks, state))
     cards.sort(key=lambda c: not c["seen"])
 

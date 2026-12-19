@@ -21,18 +21,21 @@ sending. Each transient unit has a 192 MiB limit and a 25 minute hard deadline.
 A turn ends after about two minutes without any status from Muse.
 
 The chat shows the status Muse reports, such as "Checking weather", as soon as it
-arrives. When Muse asks for an approval, the chat says so, an alert goes to OpenBot
-or OpenMausBot if [alerts](setup.md#openbot) are configured, and the relay waits up
-to 15 minutes. Approve or refuse in Muse: AgentRelay never decides. Other private
-Muse messages wait during that time. An alert is also sent when Muse reports that
-its quota is used up. The percentage used is not available, because muse.ai refuses
-that request from a server.
+arrives. When Muse asks for an approval, the chat and the alert name the request,
+an alert goes to OpenBot or OpenMausBot if [alerts](setup.md#openbot) are
+configured, and the relay waits up to 15 minutes. Approve or refuse in Muse:
+AgentRelay never decides. Other private Muse messages wait during that time.
+Stopping the chat asks Muse to cancel that turn. After a Muse turn, and when the
+dashboard is opened, AgentRelay can read the current usage at most every 30
+minutes. The Muse card then shows the percentage used, the plan, and the reset
+time. Alerts go out at 80%, 95% and 100%.
 
 Look for `Muse WS complete` in the service journal. Before sending, failures
 release the task to the existing MCP inbox and browser wake-up. After sending,
-an uncertain result fails the task without replaying it. Check the Muse
-conversation before manually retrying. Clear `MUSE_WS_BUNDLE` and restart
-after ongoing turns finish to return to browser and MCP delivery.
+AgentRelay first rereads the Muse conversation for a finished reply. It never
+sends the same question again. If no finished reply is found, the task fails.
+Check the Muse conversation before manually retrying. Clear `MUSE_WS_BUNDLE` and
+restart after ongoing turns finish to return to browser and MCP delivery.
 
 ## Browser setup
 

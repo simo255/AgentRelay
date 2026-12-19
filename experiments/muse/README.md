@@ -14,7 +14,7 @@ may appear in the account's Muse conversation. Do not run during an active turn.
 ## Build outside the Python application
 
 Use Node 22 and a new directory named `.muse-prototype` under the relay install.
-Copy `bench.py`, `direct.ts`, `telemetry.ts`, `refresh.ts`, `renew.py`, `notify.py`, and
+Copy `bench.py`, `direct.ts`, `telemetry.ts`, `recover.ts`, `quota.ts`, `refresh.ts`, `renew.py`, `notify.py`, and
 the `muse-renew.*` and `muse-alert.*` units there, then run these commands inside it.
 The [upstream Muse client](https://api.github.com/repositories/1444179327)
 is identified by its stable GitHub repository ID and pinned commit below.
@@ -28,15 +28,19 @@ upstream=$(curl -fsSL https://api.github.com/repositories/1444179327 | python3 -
 git remote add origin "$upstream"
 git fetch --depth=1 --filter=blob:none origin 3ca7449602de3bc8803db43f705b97140fe7249f
 git checkout FETCH_HEAD -- LICENSE src/main/muse-native src/main/googleOAuthUaGuard.ts \
-  src/main/lineSplitter.ts src/main/mediaMime.ts src/shared/mediaIdentity.ts src/shared/parse.ts
+  src/main/lineSplitter.ts src/main/mediaMime.ts src/shared/mediaIdentity.ts src/shared/parse.ts \
+  src/shared/museApprovals.ts
 mkdir build
 (cd build && echo '{}' > package.json && npm install --ignore-scripts --no-audit --no-fund ws@8.23.2 esbuild@0.25.12)
 NODE_PATH=$PWD/build/node_modules build/node_modules/.bin/esbuild direct.ts \
   --bundle --platform=node --alias:@shared=./src/shared --external:electron --outfile=build/direct.cjs
 NODE_PATH=$PWD/build/node_modules build/node_modules/.bin/esbuild refresh.ts \
   --bundle --platform=node --external:electron --outfile=build/refresh.cjs
+NODE_PATH=$PWD/build/node_modules build/node_modules/.bin/esbuild quota.ts \
+  --bundle --platform=node --alias:@shared=./src/shared --external:electron --outfile=build/quota.cjs
 install -d -m755 /opt/agent-relay/.muse-browser
 install -m644 build/direct.cjs /opt/agent-relay/.muse-browser/
+install -m644 build/quota.cjs /opt/agent-relay/.muse-browser/
 install -m644 LICENSE /opt/agent-relay/.muse-browser/client-LICENSE
 install -m644 build/node_modules/ws/LICENSE /opt/agent-relay/.muse-browser/ws-LICENSE
 ```

@@ -9,7 +9,14 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from agentRelay.ui.monitor import exchange, login_issue, subscription_issue, task_events, utc
+from agentRelay.ui.monitor import (
+    exchange,
+    login_issue,
+    quota_issue,
+    subscription_issue,
+    task_events,
+    utc,
+)
 from agentRelay.ui.problems import PROBLEMS
 
 logger = logging.getLogger(__name__)
@@ -32,11 +39,13 @@ class Alert:
     task_id: str | None = None
     # Seconds before the same alert may be sent again. None means never.
     repeat_sec: int | None = None
+    detail: str = ""
 
     def text(self) -> str:
         item = PROBLEMS[self.problem]
         steps = "\n".join(f"- {step}" for step in item.steps)
-        return f"{self.subject}: {item.title}\n{item.what}\n{steps}"
+        extra = f"{self.detail}\n" if self.detail else ""
+        return f"{self.subject}: {item.title}\n{extra}{item.what}\n{steps}"
 
 
 class AlertMonitor:
@@ -58,10 +67,11 @@ class AlertMonitor:
         if alerts:
             await self._send(alerts)
 
-    async def approval_needed(self, task: Any) -> None:
+    async def approval_needed(self, task: Any, detail: str = "") -> None:
         """Muse waits for the user, so do not wait for the next check."""
         alert = Alert(f"task:{task.id}:approval", "muse_approval",
-                      f"Muse, message “{task.title[:80]}”", task.id)
+                      f"Muse, message “{task.title[:80]}”", task.id,
+                      detail=" ".join(detail.split())[:160])
         if await self._due(alert):
             await self._send([alert])
 
@@ -115,8 +125,9 @@ class AlertMonitor:
             if agent.id == "muse" and self.state.bridges["muse"].refused:
                 found.append(Alert("muse:muse_wake_refused", "muse_wake_refused",
                                    agent.display_name, repeat_sec=REMIND_SEC))
-            if agent.id == "muse" and self.state.bridges["muse"].out_of_credits:
-                found.append(Alert("muse:muse_quota", "muse_quota",
+            if agent.id == "muse" and (issue := quota_issue(self.state)):
+                reset = (self.state.bridges["muse"].quota or {}).get("reset") or 0
+                found.append(Alert(f"muse:{issue}:{int(reset)}", issue,
                                    agent.display_name, repeat_sec=REMIND_SEC))
 
         now = datetime.now(UTC)

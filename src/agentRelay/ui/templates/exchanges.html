@@ -6,6 +6,7 @@
 <b>{{ a.display_name }}</b>
 <span title="{{ agent_states[a.status][1] }}">{{ agent_states[a.status][0] }}</span>
 <small>{% if a.last_seen_at %}Last active {{ stamp(a.last_seen_at,'ago') }}{% else %}No activity yet{% endif %}</small>
+{% if c.quota %}<small>{{ c.quota }}</small>{% endif %}
 </button>
 {% endfor %}
 </section>

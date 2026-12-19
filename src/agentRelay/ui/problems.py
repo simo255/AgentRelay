@@ -135,17 +135,35 @@ PROBLEMS: dict[str, Problem] = {
         "Muse stopped before an action that only you can allow. AgentRelay never approves for you.",
         "Muse asks before some actions, such as contacting a new site.",
         (
-            "Open Muse, read the request, then allow or refuse it.",
+            "Read the request in the chat or in Muse, then allow or refuse it in Muse.",
             "The chat continues by itself if you answer within 15 minutes.",
+        ),
+    ),
+    "muse_quota_high": Problem(
+        "Muse has used most of its quota",
+        "Muse has used at least 80% of its current usage allowance.",
+        "Your Muse plan has a usage limit that resets over time.",
+        (
+            "Open the Muse card on the dashboard to see the percentage and reset time.",
+            "Keep heavier work for after the reset if you still need Muse today.",
+        ),
+    ),
+    "muse_quota_critical": Problem(
+        "Muse is close to its quota limit",
+        "Muse has used at least 95% of its current usage allowance.",
+        "Your Muse plan has a usage limit that resets over time.",
+        (
+            "Open the Muse card on the dashboard to see the percentage and reset time.",
+            "Wait for the reset before sending more Muse work if you can.",
         ),
     ),
     "muse_quota": Problem(
         "Muse has used all of its quota",
-        "Muse reported that it has no usage left, so it cannot answer for now.",
+        "Muse has no usage left, so it cannot answer for now.",
         "Your Muse plan has a usage limit that resets over time.",
         (
-            "Open the settings of Muse to see when your usage resets.",
-            "Send the message again after that. This warning goes away at the next reply.",
+            "Open the Muse card on the dashboard to see when usage resets.",
+            "Send the message again after that. The warning goes away once usage is available.",
         ),
     ),
     "login_expiring": Problem(

@@ -1,10 +1,37 @@
-import { extractRawApprovalItems } from './src/shared/museApprovals'
+import { extractRawApprovalItems, mapMuseApproval } from './src/shared/museApprovals'
 import { museEventSessionId, parseAgentStatus } from './src/main/muse-native/chat'
 
 const APPROVAL = 'needs_approval'
 const QUIET_MS = 125_000
 const APPROVAL_MS = 900_000
 const NO_CREDITS_MS = 10_000
+
+function clean(text: string): string {
+  return text.replace(/\s+/g, ' ').trim().slice(0, 160)
+}
+
+function approvalSession(row: Record<string, unknown>): string {
+  const scope = row.scope && typeof row.scope === 'object' ? row.scope as Record<string, unknown> : {}
+  for (const value of [scope.thread_id, scope.session_id, scope.session_scope_id,
+    row.session_id, row.thread_id, row.session_scope_id]) {
+    if (typeof value === 'string' && value.trim()) return value.trim()
+  }
+  return museEventSessionId(row)
+}
+
+function approvalText(raw: unknown, sessionId: string): string {
+  const items = extractRawApprovalItems(raw).filter((row) => {
+    const id = approvalSession(row)
+    return !id || id === sessionId
+  })
+  const mapped = items.map((row) => mapMuseApproval(row)).find((item) => item.title)
+  if (!mapped) return ''
+  const parts = [mapped.title]
+  if (mapped.host && !mapped.title.includes(mapped.host)) parts.push(mapped.host)
+  else if (mapped.detail) parts.push(mapped.detail)
+  else if (mapped.reason && mapped.reason !== mapped.title) parts.push(mapped.reason)
+  return clean(parts.join(' · '))
+}
 
 /**
  * Report each status of one conversation. Muse pushes them, so this adds no request.
@@ -18,6 +45,7 @@ export function follow(channel: any, emit: (data: object) => void) {
   let sessionId = ''
   let last = ''
   let pending = false
+  let detail = ''
   const arm = (ms: number) => {
     clearTimeout(timer)
     timer = setTimeout(() => controller.abort(Error('timeout')), ms)
@@ -37,12 +65,22 @@ export function follow(channel: any, emit: (data: object) => void) {
       early.set(snapshot ? event.name : museEventSessionId(p), event)
     } else if (snapshot) {
       const was = pending
-      pending = extractRawApprovalItems(p).some((a: any) => a.scope?.thread_id === sessionId)
-      if (pending && !was) report(APPROVAL, '')
-      else if (was && !pending) arm(QUIET_MS)
+      const text = approvalText(p, sessionId)
+      pending = extractRawApprovalItems(p).some((a: any) => {
+        const id = approvalSession(a)
+        return !id || id === sessionId
+      })
+      if (pending) {
+        if (text) detail = text
+        if (!was || text) report(APPROVAL, detail)
+      } else if (was) {
+        detail = ''
+        arm(QUIET_MS)
+      }
     } else if (museEventSessionId(p) === sessionId) {
       const {code, text, busy} = parseAgentStatus(p)
-      if (busy || code === 'out_of_credits') report(code, code === APPROVAL ? '' : text ?? '')
+      if (code === APPROVAL) report(APPROVAL, detail)
+      else if (busy || code === 'out_of_credits') report(code, code === APPROVAL ? '' : text ?? '')
     }
   }
   channel.on('event', receive)

@@ -5,7 +5,14 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from agentRelay.auth import AuthenticatedPrincipal
-from agentRelay.bridges.muse_direct import APPROVAL, FAILURES, NO_CREDITS, NOTES, MuseDirect
+from agentRelay.bridges.muse_direct import (
+    APPROVAL,
+    FAILURES,
+    NO_CREDITS,
+    NOTES,
+    MuseDirect,
+    approval_note,
+)
 
 
 @pytest.fixture
@@ -26,8 +33,10 @@ async def send(worker, wake=True):
 
 def process(*lines):
     return SimpleNamespace(
-        stdin=Mock(), stdout=SimpleNamespace(readline=AsyncMock(side_effect=lines)),
+        stdin=Mock(drain=AsyncMock()),
+        stdout=SimpleNamespace(readline=AsyncMock(side_effect=lines)),
         wait=AsyncMock(return_value=0),
+        returncode=0,
     )
 
 
@@ -62,9 +71,11 @@ async def test_fallback_before_send(direct, group, monkeypatch):
 async def test_uncertain_delivery_never_replayed(direct):
     proc = process(b'{"ready":true}', b'')
     direct._open = AsyncMock(return_value=proc)
+    direct._recover = AsyncMock(return_value=None)
     task = await send(direct)
     await asyncio.gather(*direct.jobs.values())
     assert (await direct.router.repository.get_task(task.id)).status == "failed"
+    direct._recover.assert_awaited_once()
     assert await direct.router.repository.gateway_signal("muse") == (0, None)
     proc.stdin.write.assert_called_once()
 
@@ -139,8 +150,61 @@ async def test_status_never_hides_what_muse_wrote(direct):
 async def test_failure_says_what_blocked_muse(direct, code, quota):
     proc = process(b'{"ready":true}', b'{"progress":"%s"}' % code.encode(), b'{"error":"message"}')
     direct._open = AsyncMock(return_value=proc)
+    direct._recover = AsyncMock(return_value=None)
     task = await send(direct)
     await asyncio.gather(*direct.jobs.values())
     assert (await direct.router.repository.get_task(task.id)).error_message == FAILURES[code]
     assert direct.router.bridges["muse"].out_of_credits is quota
     proc.stdin.write.assert_called_once()
+
+
+async def test_approval_detail_reaches_the_chat(direct):
+    repo = direct.router.repository
+    direct.on_approval = AsyncMock()
+    proc = process(
+        b'{"ready":true}',
+        b'{"progress":"needs_approval","text":"Allow api.github.com"}',
+        b'{"answer":"Done"}',
+    )
+    direct._open = AsyncMock(return_value=proc)
+    task = await send(direct)
+    await asyncio.gather(*direct.jobs.values())
+    assert await repo.progress_notes(task.id) == [approval_note("Allow api.github.com")]
+    direct.on_approval.assert_awaited_once()
+    assert direct.on_approval.await_args.args[1] == "Allow api.github.com"
+
+
+async def test_stop_asks_muse_to_cancel_the_turn(direct):
+    hung = asyncio.Event()
+    proc = process()
+    reads = [b'{"ready":true,"sessionId":"s1"}']
+
+    async def readline():
+        if reads:
+            return reads.pop(0)
+        hung.set()
+        await asyncio.Future()
+
+    proc.stdout.readline = readline
+    direct._open = AsyncMock(return_value=proc)
+    direct._recover = AsyncMock(return_value="should not recover")
+    task = await send(direct)
+    await asyncio.wait_for(hung.wait(), 2)
+    await direct.router.cancel_task(task.id)
+    await asyncio.gather(*direct.jobs.values(), return_exceptions=True)
+    writes = [call.args[0] for call in proc.stdin.write.call_args_list]
+    assert b'{"cancel":true}\n' in writes
+    direct._recover.assert_not_awaited()
+    assert (await direct.router.repository.get_task(task.id)).status == "failed"
+
+
+async def test_finished_reply_is_recovered_without_resending(direct):
+    proc = process(b'{"ready":true,"sessionId":"s1"}', b"")
+    direct._open = AsyncMock(return_value=proc)
+    direct._recover = AsyncMock(return_value="From history")
+    task = await send(direct)
+    await asyncio.gather(*direct.jobs.values())
+    saved = await direct.router.repository.get_task(task.id)
+    assert saved.status == "completed" and saved.result == "From history"
+    proc.stdin.write.assert_called_once()
+    direct._recover.assert_awaited_once()

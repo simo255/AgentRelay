@@ -455,7 +455,10 @@ class AgentRouter:
             if updated is None:
                 return await self.repository.get_task(task_id)
             if self.muse_direct and updated.to_agent == "muse":
-                self.muse_direct.cancel(task_id)
+                job = self.muse_direct.jobs.get(task_id)
+                # The worker closes its own task. Only an outside cancel must stop Muse.
+                if job is not asyncio.current_task():
+                    self.muse_direct.cancel(task_id)
         await self._emit(
             event_type="task_completed",
             source_agent=updated.to_agent,
