@@ -122,7 +122,9 @@ def subscription_issue(state: Any) -> str | None:
 
 
 def muse_watching(state: Any) -> bool:
-    return time.monotonic() - getattr(state, "muse_polled_at", state.started_at) <= WATCH_SEC
+    """Whether Muse is awake, or can be woken."""
+    polled = getattr(state, "muse_polled_at", state.started_at)
+    return time.monotonic() - polled <= WATCH_SEC or state.bridges["muse"].can_wake()
 
 
 def agent_status(agent: AgentRead, state: Any) -> AgentStatus:
@@ -158,6 +160,8 @@ def agent_issue(agent_id: str, state: Any, has_traffic: bool) -> str | None:
     # Muse often sleeps, which must not hide a login about to expire.
     if login:
         return login
+    if agent_id == "muse" and state.bridges["muse"].refused:
+        return "muse_wake_refused"
     if agent_id == "muse" and (state.settings.muse_bot_id or has_traffic):
         if not muse_watching(state):
             return "watch_stopped"

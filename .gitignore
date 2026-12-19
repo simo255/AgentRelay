@@ -28,3 +28,15 @@ oauth_state.json
 mcp_subscriptions.json
 acp_sessions.json
 .claude/
+migration-openbot.md
+migration-merged/
+.muse-browser/
+.muse-prototype/
+muse_session*.txt
+muse-alert*.json
+muse-alert*.lock
+muse-alert*.tmp
+acp_sessions_*.json
+cookies.txt
+cookies.json
+node_modules/

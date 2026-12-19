@@ -1,0 +1,8 @@
+[Unit]
+Description=Retry pending Muse alerts and verify manual session changes
+
+[Timer]
+OnCalendar=*-*-* *:00/15:00
+
+[Install]
+WantedBy=timers.target

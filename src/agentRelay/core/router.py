@@ -88,6 +88,7 @@ class AgentRouter:
         self.wake_retry_delays = WAKE_RETRY_DELAYS
         self._unread_retries: set[str] = set()
         self._retry_jobs: set[asyncio.Task[None]] = set()
+        self.muse_direct = None
         # Set by the application, which knows the logins and wake-up signals.
         self.agent_status: Callable[[AgentRead], AgentStatus] = lambda _: "asleep"
 
@@ -180,6 +181,10 @@ class AgentRouter:
             parent_task_id=parent_task_id,
             notify_origin=notify_origin,
             app=app,
+            muse_direct=bool(
+                self.muse_direct and to_agent == "muse" and from_agent == "mausbot"
+                and not notify_origin and caller_principal and caller_principal.is_admin
+            ),
         )
         await self._emit(
             event_type="task_created",
@@ -202,6 +207,12 @@ class AgentRouter:
 
     async def dispatch(self, task: TaskRead) -> DispatchResult:
         """Dispatch a task through its bridge, and retry later if the wake-up failed."""
+        if task.to_agent == "muse" and task.context_refs == ["muse_ws"]:
+            if self.muse_direct is not None and task.status == "queued":
+                if await self.repository.claim_muse(task.id):
+                    self.muse_direct.start(task)
+            return DispatchResult(task_id=task.id, agent_id="muse", delivered=True,
+                                  status="dispatched", delivery_method="muse_ws")
         result = await self._wake(task)
         bridge = self.bridges.get(task.to_agent)
         if (
@@ -234,6 +245,8 @@ class AgentRouter:
 
     async def close(self) -> None:
         """Stop pending wake-up retries."""
+        if self.muse_direct:
+            await self.muse_direct.close()
         jobs = list(self._retry_jobs)
         for job in jobs:
             job.cancel()
@@ -422,6 +435,8 @@ class AgentRouter:
             )
             if updated is None:
                 return await self.repository.get_task(task_id)
+            if self.muse_direct and updated.to_agent == "muse":
+                self.muse_direct.cancel(task_id)
         await self._emit(
             event_type="task_completed",
             source_agent=updated.to_agent,

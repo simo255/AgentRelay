@@ -103,6 +103,7 @@ class AgentRelayRepository:
         parent_task_id: str | None = None,
         notify_origin: bool = True,
         app: str | None = None,
+        muse_direct: bool = False,
     ) -> TaskRead:
         """Insert a new queued task."""
         async with self._session_factory() as session:
@@ -116,6 +117,7 @@ class AgentRelayRepository:
                 instructions=instructions,
                 notify_origin=notify_origin,
                 app=app,
+                context_refs=["muse_ws"] if muse_direct else [],
                 status="queued",
                 created_at=now,
                 updated_at=now,
@@ -124,6 +126,25 @@ class AgentRelayRepository:
             await session.commit()
             await session.refresh(row)
             return TaskRead.model_validate(row)
+
+    async def claim_muse(self, task_id: str) -> bool:
+        async with self._session_factory() as session:
+            res = await session.execute(update(Task).where(
+                Task.id == task_id, Task.to_agent == "muse", Task.status == "queued",
+                Task.context_refs[0].as_string() == "muse_ws",
+            ).values(status="dispatched", updated_at=utc_now()))
+            await session.commit()
+            return res.rowcount == 1
+
+    async def release_muse(self, task_id: str) -> bool:
+        """Make an unsent direct chat visible to the existing watch exactly once."""
+        async with self._session_factory() as session:
+            res = await session.execute(update(Task).where(
+                Task.id == task_id, Task.to_agent == "muse", Task.status == "dispatched",
+                Task.context_refs[0].as_string() == "muse_ws",
+            ).values(context_refs=[], status="queued", updated_at=utc_now()))
+            await session.commit()
+            return res.rowcount == 1
 
     async def get_task(self, task_id: str) -> TaskRead | None:
         """Fetch a task by UUID."""
@@ -149,6 +170,8 @@ class AgentRelayRepository:
                 stmt = stmt.where(Task.from_agent == from_agent)
             if agent_id:
                 stmt = stmt.where(Task.to_agent == agent_id)
+            if agent_id == "muse":
+                stmt = stmt.where(func.coalesce(Task.context_refs[0].as_string(), "") != "muse_ws")
             if status in {"pending", "open"}:
                 stmt = stmt.where(Task.status.in_(["queued", "dispatched", "in_progress"]))
             elif status:
@@ -169,6 +192,7 @@ class AgentRelayRepository:
                     Task.to_agent == agent_id,
                     Task.from_agent == "mausbot",
                     Task.notify_origin.is_(False),
+                    func.coalesce(Task.context_refs[0].as_string(), "") != "muse_ws",
                 )
                 .order_by(Task.created_at.desc())
                 .limit(50)

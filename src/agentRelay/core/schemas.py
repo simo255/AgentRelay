@@ -58,6 +58,7 @@ class TaskRead(BaseModel):
     notify_origin: bool = True
     # Agents and the dashboard see it as from_agent. The code keeps "mausbot" for every chat app.
     app: str | None = Field(default=None, exclude=True)
+    context_refs: list[str] = Field(default_factory=list, exclude=True)
     status: str
     result: str | None = None
     error_message: str | None = None

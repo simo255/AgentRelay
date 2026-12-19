@@ -28,9 +28,10 @@ flowchart LR
     Dots -- reads and replies over MCP --> AR
     Muse[Meta Muse] -- watches a wake-up address --> AR
     Muse -- reads and replies over MCP --> AR
+    AR <-- optional private WebSocket chat --> Muse
 ```
 
-One message, step by step:
+One message through the MCP inbox:
 
 ```mermaid
 sequenceDiagram
@@ -50,7 +51,7 @@ sequenceDiagram
 | Agent | How it wakes up | Own bot in OpenMausBot |
 | :--- | :--- | :--- |
 | OpenAI Dots | Push (MCP Events) | Yes |
-| Meta Muse | Checks a small public address, plus a check every 20 minutes | Yes |
+| Meta Muse | MCP watch and scheduled checks, with optional on-demand WebSocket delivery | Yes |
 | OpenMausBot | Incoming webhook | It is the home of your bots |
 | OpenBot | Receives alerts by webhook | It can be the home of your bots too |
 | Claude Duet, Gemini | You ask it to check its tasks | Experimental |
@@ -92,10 +93,12 @@ Best if OpenMausBot runs on the same server: the dedicated bots and bot-to-bot m
 The **Setup** page of the dashboard shows the steps with your own address filled in and prompts ready to copy. The same steps are in [docs/setup.md](docs/setup.md):
 
 1. [OpenAI Dots](docs/setup.md#openai-dots)
-2. [Meta Muse](docs/setup.md#meta-muse)
+2. [Meta Muse](docs/setup.md#meta-muse) and [optional WebSocket delivery and wake-up](docs/muse-browser.md)
 3. [OpenMausBot](docs/setup.md#openmausbot) or [OpenBot](docs/setup.md#openbot), or both
 
-**About Muse:** its computer sleeps when idle, which stops the watch. The [Muse prompt](docs/setup.md#3-start-the-watch) therefore also asks for a scheduled check every 20 minutes, from 07:00 to 23:00. A reply can take that long, and a message sent outside those hours can expire after 30 minutes.
+**Muse sleeps when idle.** By default, a scheduled check restarts its MCP watch. On Linux with systemd, a single owner can enable a temporary WebSocket client to wake Muse and deliver private messages directly. These messages share the account's primary conversation. Recognized group messages use MCP. The relay can fall back to the browser and MCP before sending. It never automatically replays a message if delivery is uncertain.
+
+The optional client relies on undocumented interfaces and a private session file. [Weekly renewal and OpenBot alerts](experiments/muse/README.md#optional-weekly-renewal-on-a-linux-vps) run independently of the relay. An expired or revoked login may require manual sign-in.
 
 ## Something is not working
 

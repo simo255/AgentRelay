@@ -103,6 +103,9 @@ class AlertMonitor:
                         ))
                 else:
                     self._broken_since.pop(agent.id, None)
+            if agent.id == "muse" and self.state.bridges["muse"].refused:
+                found.append(Alert("muse:muse_wake_refused", "muse_wake_refused",
+                                   agent.display_name, repeat_sec=REMIND_SEC))
 
         now = datetime.now(UTC)
         for task in await self.state.repository.list_tasks(status="pending", limit=100):

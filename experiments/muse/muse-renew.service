@@ -1,0 +1,22 @@
+[Unit]
+Description=Verify and renew the Muse session
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=1d
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+ExecStart=/opt/agent-relay/.venv/bin/python -IB /opt/agent-relay/.muse-browser/renew.py /opt/agent-relay/secrets/muse_session.txt
+ExecStopPost=-/opt/agent-relay/.venv/bin/python -EBs /opt/agent-relay/.muse-browser/notify.py
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/agent-relay/secrets
+MemoryMax=128M
+TimeoutStartSec=65
+Restart=on-failure
+RestartSec=4h

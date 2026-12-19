@@ -6,7 +6,7 @@
 2. **OpenAI Dots** — Cloud agent connected over remote MCP + real-time wakeup (MCP Events 2.0).
 3. **Claude Duet** — Cloud agent connected over remote MCP + async inbox.
 4. **Gemini Agent** — Cloud agent using the same async MCP inbox.
-5. **Meta Muse** — Cloud agent using the same async MCP inbox.
+5. **Meta Muse** — MCP inbox with optional on-demand WebSocket delivery for a single owner's private chats. See [delivery and fallback](docs/muse-browser.md).
 
 **Strict Constraints:**
 - Zero dependency on Slack or any paid third-party SaaS.
@@ -75,7 +75,7 @@ tests/
 - `to_agent` (str, FK → `agents.id`)
 - `title` (str)
 - `instructions` (text)
-- `context_refs` (JSON): unused, kept for existing databases
+- `context_refs` (JSON) holds internal delivery reservations. A `muse_ws` reservation excludes the task from the MCP inbox and public wake signal. Only a pre-send failure or a recognized group turn releases it to MCP.
 - `status` (str, indexed): `"queued" | "dispatched" | "in_progress" | "completed" | "failed"`
 - `result` (text, nullable)
 - `error_message` (text, nullable)

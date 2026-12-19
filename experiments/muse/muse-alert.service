@@ -1,0 +1,16 @@
+[Unit]
+Description=Check an outstanding Muse renewal incident
+ConditionPathExists=/opt/agent-relay/secrets/muse-alert.json
+
+[Service]
+Type=oneshot
+ExecStart=/opt/agent-relay/.venv/bin/python -EBs /opt/agent-relay/.muse-browser/notify.py --retry
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/agent-relay/secrets
+MemoryMax=128M
+TimeoutStartSec=60

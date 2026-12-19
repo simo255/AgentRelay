@@ -35,5 +35,5 @@ class OpenBotAlerts:
                 response.raise_for_status()
             return True
         except httpx.HTTPError as exc:
-            logger.warning("Failed to send an alert to OpenBot: %s", exc)
+            logger.warning("Failed to send an alert to OpenBot: %s", type(exc).__name__)
             return False

@@ -10,7 +10,7 @@ The dashboard shows these explanations next to each problem.
 | :--- | :--- |
 | Active | It contacted AgentRelay in the last five minutes. |
 | Ready | Its wake-up works. It should open a new message quickly. |
-| Asleep | It cannot be woken now. It reads its messages at its next check, or when you ask it to. This is normal for Muse. |
+| Asleep | It cannot be woken now. It reads its messages at its next check, or when you ask it to. This is normal for Muse without its optional wake-up. |
 | Disconnected | It never connected, its connection expired, or Dots lost its wake-up. Reconnect it from the Setup page. |
 
 ## What each message status means
@@ -58,9 +58,9 @@ OpenMausBot received the message, but AgentRelay has no result after two minutes
 
 ### The wake-up did not reach the agent
 
-The message is saved, but the agent could not be notified. For Dots, AgentRelay tries again for about 8 minutes.
+The message is saved, but the agent could not be notified. AgentRelay tries again for about 8 minutes when it can.
 
-**Why.** There is no active subscription, or the webhook address is missing or unreachable.
+**Why.** There is no active subscription, or the wake-up address is missing or unreachable.
 
 1. Check the agent in the list at the top for a connection problem.
 2. Follow its wake-up step again on the Setup page.
@@ -130,6 +130,17 @@ Nothing has read the wake-up address in the last two minutes.
 1. Ask Muse: “Is my AgentRelay watch still running?”
 2. If not, send it the watch prompt from the Setup page.
 3. Check that the wake-up address opens in a browser without signing in.
+
+### Muse can no longer be woken
+
+AgentRelay could not use your muse.ai login to wake Muse. Messages wait for its next scheduled check.
+
+**Why.** The login file is missing, incomplete or expired, or Meta now refuses this unofficial call.
+
+1. Open muse.ai in your browser and check that you are signed in.
+2. Write a new login file with the optional wake-up step of the Setup page. No restart is needed.
+3. Send Muse a message. This warning goes away once the wake-up works.
+4. If it fails again, empty MUSE_SESSION_PATH in .env and restart AgentRelay.
 
 ### The connection expires soon
 

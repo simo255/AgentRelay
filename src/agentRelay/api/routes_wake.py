@@ -29,6 +29,7 @@ async def muse_wake(request: Request) -> dict[str, Any]:
     """
     state = request.app.state
     state.muse_polled_at = time.monotonic()
+    state.bridges["muse"].polled()
     cached_at, signal = getattr(state, "muse_wake", (0.0, None))
     if signal is None or time.monotonic() - cached_at >= CACHE_SEC:
         pending, latest = await state.repository.gateway_signal("muse")

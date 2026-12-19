@@ -44,6 +44,11 @@ class Settings(BaseSettings):
     openbot_webhook_url: str = ""
     openbot_webhook_secret: str = ""
 
+    # Meta Muse: file with the muse.ai login used to wake it. Empty turns the wake-up off.
+    muse_session_path: str = ""
+    muse_browser_venv: str = ""
+    muse_ws_bundle: str = ""
+
     # OpenAI Dots
     dots_mcp_events_enabled: bool = True
     dots_event_webhook_url: str = ""

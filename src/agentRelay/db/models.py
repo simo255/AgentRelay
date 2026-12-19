@@ -51,7 +51,7 @@ class Task(Base):
     to_agent: Mapped[str] = mapped_column(String(32), ForeignKey("agents.id"), nullable=False)
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     instructions: Mapped[str] = mapped_column(Text, nullable=False)
-    # Unused. Existing databases declare it NOT NULL without a default.
+    # Internal delivery reservations. Existing databases require a non-null list.
     context_refs: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
     steer_unread: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     # The chat app, when it is not OpenMausBot. Shown to agents as from_agent.

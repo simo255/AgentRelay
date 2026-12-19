@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly Muse session renewal
+
+[Timer]
+OnCalendar=Wed *-*-* 06:00:00 UTC
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

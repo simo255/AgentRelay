@@ -48,6 +48,12 @@ agentRelay-acp = "agentRelay.acp.__main__:main"
 [tool.hatch.build.targets.wheel]
 packages = ["src/agentRelay"]
 
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src/agentRelay", "/tests", "/docs", "/experiments/muse",
+    "/README.md", "/LICENSE", "/pyproject.toml", "/.env.example",
+]
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]

@@ -27,6 +27,7 @@ from agentRelay.auth import (
 from agentRelay.bridges.dots_bridge import DotsBridge
 from agentRelay.bridges.inbox_bridge import InboxBridge
 from agentRelay.bridges.mausbot_bridge import MausBotBridge
+from agentRelay.bridges.muse_bridge import MuseBridge
 from agentRelay.bridges.openbot_alerts import OpenBotAlerts
 from agentRelay.config import Settings, get_settings
 from agentRelay.core.event_bus import EventBus
@@ -94,7 +95,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ),
         "duet": InboxBridge("duet"),
         "gemini": InboxBridge("gemini"),
-        "muse": InboxBridge("muse"),
+        "muse": MuseBridge(cfg.muse_session_path, cfg.muse_browser_venv),
         "mausbot": MausBotBridge(
             webhook_url=cfg.mausbot_webhook_url,
             webhook_secret=cfg.mausbot_webhook_secret,
@@ -112,6 +113,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         agent_router, {"dots": cfg.zoudot_bot_id, "muse": cfg.muse_bot_id}
     )
     bridges["dots"].live_scope = roster.live_scope
+    if cfg.muse_ws_bundle and cfg.muse_session_path:
+        from agentRelay.bridges.muse_direct import MuseDirect
+        agent_router.muse_direct = MuseDirect(agent_router, roster, cfg.muse_ws_bundle)
     mcp_bundle = create_mcp_server(agent_router, roster)
     mcp_asgi_app = build_streamable_http_app(mcp_bundle.server)
 
@@ -131,6 +135,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     job.cancel()
                 await asyncio.gather(*jobs, return_exceptions=True)
                 await agent_router.close()
+                await bridges["muse"].close()
                 await engine.dispose()
 
     app = FastAPI(
@@ -152,6 +157,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.auth_manager = auth_manager
     app.state.mcp_event_manager = mcp_event_manager
     app.state.bridges = bridges
+    bridges["muse"].last_poll = lambda: getattr(app.state, "muse_polled_at", None)
+
+    async def muse_pending() -> bool:
+        count, _ = await repository.gateway_signal("muse")
+        return count > 0
+
+    bridges["muse"].pending = muse_pending
     app.state.openbot_alerts = OpenBotAlerts(
         cfg.openbot_webhook_url, cfg.openbot_webhook_secret
     )

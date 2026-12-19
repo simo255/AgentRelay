@@ -44,9 +44,9 @@ PROBLEMS: dict[str, Problem] = {
     ),
     "delivery": Problem(
         "The wake-up did not reach the agent",
-        "The message is saved, but the agent could not be notified. For Dots, AgentRelay tries "
-        "again for about 8 minutes.",
-        "There is no active subscription, or the webhook address is missing or unreachable.",
+        "The message is saved, but the agent could not be notified. AgentRelay tries "
+        "again for about 8 minutes when it can.",
+        "There is no active subscription, or the wake-up address is missing or unreachable.",
         (
             "Check the agent in the list at the top for a connection problem.",
             "Follow its wake-up step again on the Setup page.",
@@ -116,6 +116,20 @@ PROBLEMS: dict[str, Problem] = {
             "Check that the wake-up address opens in a browser without signing in.",
         ),
     ),
+    "muse_wake_refused": Problem(
+        "Muse can no longer be woken",
+        "AgentRelay could not use your muse.ai login to wake Muse. Messages wait for its next "
+        "scheduled check.",
+        "The login file is missing, incomplete or expired, or Meta now refuses this unofficial "
+        "call.",
+        (
+            "Open muse.ai in your browser and check that you are signed in.",
+            "Write a new login file with the optional wake-up step of the Setup page. No restart "
+            "is needed.",
+            "Send Muse a message. This warning goes away once the wake-up works.",
+            "If it fails again, empty MUSE_SESSION_PATH in .env and restart AgentRelay.",
+        ),
+    ),
     "login_expiring": Problem(
         "The connection expires soon",
         "This agent will lose access to AgentRelay within seven days.",
@@ -143,7 +157,7 @@ AGENT_STATES = {
     "active": ("Active", "It contacted AgentRelay in the last five minutes."),
     "ready": ("Ready", "Its wake-up works. It should open a new message quickly."),
     "asleep": ("Asleep", "It cannot be woken now. It reads its messages at its next check, or when "
-               "you ask it to. This is normal for Muse."),
+               "you ask it to. This is normal for Muse without its optional wake-up."),
     "disconnected": ("Disconnected", "It never connected, its connection expired, or Dots lost its "
                      "wake-up. Reconnect it from the Setup page."),
 }
