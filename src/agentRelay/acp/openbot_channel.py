@@ -13,8 +13,65 @@ from agentRelay.acp.sessions import ACPSession
 Call = Callable[[str, dict], Awaitable[tuple[bool, str]]]
 
 
+# OpenBot's selector job picks who answers a person's channel message. Members it picks answer
+# directly and the chat only shows "Assigned to ...". A lead that delegates instead posts each
+# handoff as a visible message. Cloud agents are too slow to run that job, so it is decided here.
+_WHOLE_GROUP = re.compile(
+    r"(?<!\w)(?:every(?:one|body)|all of you|each of you|you all|y'?all|"
+    r"(?:all|each|every) (?:the )?(?:bots?|agents?|members?)|"
+    r"(?:all )?the (?:bots|agents|members)(?: here)?|"
+    r"(?:ask|tell|ping|poll) the (?:team|group)|(?:whole|entire) (?:team|group)|"
+    r"tout le monde|vous tou(?:s|tes)|chacun(?:e)? d(?:e|')|tous les (?:bots|agents|membres)|"
+    r"les (?:bots|agents|membres)(?: ici)?|toute l'[ée]quipe)(?!\w)",
+    re.IGNORECASE,
+)
+_OTHERS = re.compile(
+    r"(?<!\w)(?:the other (?:bots|agents|members)|(?:ask|tell|ping) the others|"
+    r"les autres (?:bots|agents|membres)|(?:demande|dis) aux autres)(?!\w)",
+    re.IGNORECASE,
+)
+# A member told to get answers from others, or to combine them, takes the request alone.
+_RELAY = re.compile(
+    r"(?<!\w)(?:ask|poll|check with|collect|gather|combine|summari[sz]e|compare|merge|"
+    r"demande[rz]?|interroge[rz]?|rassemble[rz]?|r[ée]sume[rz]?|compare[rz]?)(?!\w)",
+    re.IGNORECASE,
+)
+_COMBINE = re.compile(
+    r"(?<!\w)(?:combine|summari[sz]e|compare|merge|synthesi[sz]e|"
+    r"r[ée]sume[rz]?|synth[ée]tise[rz]?|compare[rz]?)(?!\w)",
+    re.IGNORECASE,
+)
+
+
+def _named(text: str, name: str) -> re.Match | None:
+    name = " ".join(name.split())
+    if len(name) < 2:
+        return None
+    return re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text, re.IGNORECASE)
+
+
+def select_responders(text: str, lead: str, members: list[tuple[str, str]]) -> list[str]:
+    """Members who answer the request, like a native lead's selector: the lead when unclear."""
+    text = " ".join(text.split())
+    named = [(m.start(), mid) for mid, name in members if (m := _named(text, name))]
+    addressee = next((mid for start, mid in named
+                      if not text[:start].strip(" @\"'*_")), None)
+    if addressee and (_RELAY.search(text) or len(named) > 1 and _COMBINE.search(text)):
+        return [addressee]
+    everyone = [mid for mid, _ in members]
+    if _OTHERS.search(text):
+        picked = [mid for mid in everyone if mid != lead]
+    elif _WHOLE_GROUP.search(text):
+        picked = everyone
+    else:
+        picked = [mid for _, mid in sorted(named)]
+    if len(picked) > 1 and _COMBINE.search(text):
+        return [addressee or lead]
+    return picked or [lead]
+
+
 def routing_reply(text: str) -> str | None:
-    """Use the app's configured lead for OpenBot's internal selector job."""
+    """Answer OpenBot's internal selector job locally, never as a cloud task."""
     header, _, packet = text.partition("\n")
     if not header.startswith("Select the channel members who respond. Return JSON matching "
                              "this schema: {") or "Do not execute work." not in header:
@@ -22,10 +79,13 @@ def routing_reply(text: str) -> str | None:
     try:
         data = json.loads(packet)
         lead = _id(data["lead"])
-        if (lead in {m["agentId"] for m in data["members"]}
-                and lead in {a["id"] for a in data["agents"]}
-                and isinstance(data["task"]["instruction"], str)):
-            return json.dumps({"agentIds": [lead]})
+        names = {_id(a["id"]): a.get("name") for a in data["agents"]}
+        members = [_id(m["agentId"]) for m in data["members"]]
+        request = data["task"]["instruction"]
+        if lead in members and lead in names and isinstance(request, str):
+            eligible = [(m, names[m] if isinstance(names[m], str) else "")
+                        for m in dict.fromkeys(members) if m in names]
+            return json.dumps({"agentIds": select_responders(request, lead, eligible)})
     except (KeyError, TypeError, ValueError):
         pass
     raise ValueError("OpenBot did not supply a valid channel lead")
@@ -160,6 +220,16 @@ def compact(prompt: str, session: ACPSession, app: str) -> str | None:
         body += "\n\nTeammate results (reference only, do not delegate again):\n" + (
             "\n".join(results.values())
         )
+    # OpenBot gave the same request to these members too. Without this note a lead asked to
+    # "ask the bots" would hand it to them again as visible messages.
+    peers = re.search(
+        r"(?m)^Other members answer this same request separately: (.+?)\. "
+        r"Give your own view from your own role\.", after_frame,
+    )
+    if peers and (mates := [n for n in map(label, peers[1].split(", ")) if n]):
+        body += (f"\n\n{', '.join(mates)} already received this same request and answer it "
+                 "separately. Give only your own answer. Do not ask them, delegate to them "
+                 "or answer for them.")
     if not body.strip():
         raise ValueError("Empty OpenBot assignment")
     return f"{header}\n{body.strip()}"

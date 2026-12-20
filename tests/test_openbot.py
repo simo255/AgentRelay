@@ -25,7 +25,7 @@ from websockets.exceptions import InvalidStatus
 from agentRelay.acp.apps import message_text, prompt_for_agent
 from agentRelay.acp.gateway import ACPGateway
 from agentRelay.acp.openbot import OpenBot
-from agentRelay.acp.openbot_channel import ChannelAssignment
+from agentRelay.acp.openbot_channel import ChannelAssignment, routing_reply
 from agentRelay.acp.sessions import ACPSession, ACPSessionStore
 from agentRelay.alerts import AlertMonitor
 from agentRelay.auth import AuthenticatedPrincipal, current_principal
@@ -378,6 +378,51 @@ async def test_openbot_selector_uses_local_lead_and_never_creates_cloud_task(tmp
     assert json.loads(out[0]["params"]["update"]["content"]["text"]) == {"agentIds": ["m2"]}
     assert "Private content" not in json.dumps(out) and not session.history
 
+
+
+def selector(request, lead="m1"):
+    names = {"m1": "Dotdot", "m2": "Gemmy", "m3": "Meta"}
+    return json.loads(routing_reply(
+        'Select the channel members who respond. Return JSON matching this schema: {}. '
+        'Do not execute work.\n' + json.dumps({
+            "lead": lead, "members": [{"agentId": m} for m in names],
+            "agents": [{"id": m, "name": n} for m, n in names.items()],
+            "task": {"instruction": request},
+        })
+    ))["agentIds"]
+
+
+@pytest.mark.parametrize(("request_text", "expected"), [
+    ("ask the bots here how are they feeling", ["m1", "m2", "m3"]),
+    ("How are you all doing?", ["m1", "m2", "m3"]),
+    ("Demande à tout le monde ce qu'ils pensent", ["m1", "m2", "m3"]),
+    ("ask the other bots what they think", ["m2", "m3"]),
+    ("Ask Meta and Gemmy what they think", ["m3", "m2"]),
+    ("Gemmy, what's the weather?", ["m2"]),
+    ("Gemmy, ask Meta how it feels", ["m2"]),
+    ("Ask the bots for ideas and summarize them", ["m1"]),
+    ("Compare Gemmy and Meta's answers", ["m1"]),
+    ("hello", ["m1"]),
+    ("Check the metadata file", ["m1"]),
+])
+def test_openbot_selector_picks_members_like_a_native_lead(request_text, expected):
+    assert selector(request_text) == expected
+
+
+def test_openbot_selector_refuses_a_lead_outside_the_channel():
+    with pytest.raises(ValueError):
+        selector("hello", lead="m9")
+
+
+def test_compact_channel_tells_each_member_the_others_answer_separately():
+    raw = assignment_prompt() + (
+        "\n\nOther members answer this same request separately: Gemmy, Meta. "
+        "Give your own view from your own role. Do not answer for them or wait for them."
+        "\n\nCurrent assignment, again:\nAsk both"
+    )
+    out = prompt_for_agent(raw, ACPSession("s", "dots"), None)
+    assert out.startswith("[Travel]\nAsk both\n\nGemmy, Meta already received this same request")
+    assert "Do not ask them, delegate to them or answer for them." in out
 
 def test_compact_channel_keeps_new_results_and_explicit_reply_only():
     session = ACPSession("s", "dots")

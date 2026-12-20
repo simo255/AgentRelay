@@ -90,9 +90,19 @@ reuses the name for the same channel and agent. When a name is unavailable, incl
 OpenMausBot rooms, the gateway uses a short stable label derived from the thread.
 
 When OpenBot asks this gateway to select responders with its internal JSON routing job,
-the gateway returns the configured lead locally. It skips automatic role-based selection
-for that job. The lead can still delegate to the requested teammates. Private messages
-and assignments already addressed to a member bypass this selector.
+the gateway answers locally, never as a cloud task, the way a native lead's model would:
+
+- A message to the whole group ("ask the bots here", "everyone", "tout le monde") goes to
+  every member, and "the other bots" to every member except the lead.
+- A message that names members goes to them, unless it starts with one member's name and tells
+  that member to ask or combine the others ("Gemmy, ask Meta..."): then it goes to that member only.
+- A request to combine or compare several answers, and anything unclear, goes to the lead.
+
+Picked members answer directly, and the chat shows only OpenBot's "Assigned to" line. Each one is
+told which others answer the same request, so it does not delegate it again. When the lead
+delegates with `mausbot_coordinate`, OpenBot shows each handoff as a message from the lead.
+There is no role-based selection. Private messages, @mentions and replies to a member's
+message bypass this selector.
 
 For missing context, refresh the MCP connector to discover `group_history`. It accepts
 the current task and turn IDs only, and returns at most six excerpts of 800 characters
