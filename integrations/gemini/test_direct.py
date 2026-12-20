@@ -37,7 +37,9 @@ def test_probe():
             return httpx.Response(200, html='window.WIZ_global_data = {"SNlM0e":"token"};')
         variables = json.loads(request.content)["variables"]
         req = variables["input"]["request"]
-        assert variables["isAgentDirectMessage"] and req["isAgentDirectMessage"]
+        # Use the relay's dedicated Agent discussion, never the user's main chat.
+        assert variables["isAgentDirectMessage"] is False
+        assert "isAgentDirectMessage" not in req
         assert req["isAgentChat"] and req["userSelectedFeatureMode"] == "FEATURE_MODE_REMY"
         assert req["clientTurnId"] == variables["input"]["clientTurnId"]
         marker = req["query"]["text"].split()[2]
@@ -65,7 +67,7 @@ def test_no_post_without_session_or_on_redirect(redirect):
 
 @pytest.mark.parametrize("bad", [
     frame(cid="wrong"), frame(cid=""), frame(clientTurnId="wrong"),
-    frame(isAgentChat=False), frame(isAgentDirectMessage=False),
+    frame(isAgentChat=False), frame(isAgentDirectMessage=True),
     frame(phase="REQUIRES_CLIENT_ACTION"), frame(phase="RUNNING"),
     frame(phase="FAILED"), {"errors": ["error"]},
 ])

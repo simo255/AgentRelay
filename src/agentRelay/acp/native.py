@@ -14,6 +14,7 @@ from typing import ClassVar
 from uuid import uuid4
 
 from agentRelay.acp.base import Access, ChatAppAdapter, Turn
+from agentRelay.acp.context import group_label, recent
 from agentRelay.acp.roster import Binding, receive, same_user, send
 
 ROOT = Path.home() / ".openmausbot-server"
@@ -193,12 +194,23 @@ class Native:
                 await send(writer, {"turn": binding.turn, "result": shaped})
                 return True
 
-    async def serve(self, reader, writer, binding: Binding, active: Callable[[], bool]):
+    async def serve(self, reader, writer, binding: Binding, active: Callable[[], bool],
+                    history: list[dict] | None = None):
         try:
             # The connection lives until turn end. The server never repeats a delegation on it.
             while True:
                 request = await receive(reader)
                 op, args = request.get("op"), request.get("args")
+                if op == "history" and binding.room and active():
+                    if request.get("prepare") != asdict(binding):
+                        return
+                    await send(writer, {"ready": binding.turn})
+                    if await receive(reader) != {"execute": binding.turn} or not active():
+                        return
+                    messages = recent([{"speaker": h["role"], "text": h["text"]}
+                                       for h in history or []])
+                    await send(writer, {"turn": binding.turn, "result": {"messages": messages}})
+                    continue
                 if (
                     request.get("prepare") != asdict(binding)
                     or op not in TOOLS
@@ -244,7 +256,9 @@ class Native:
             await send(writer, asdict(b))
             if await receive(reader) != {"registered": b.turn}:
                 raise PermissionError
-            return asyncio.create_task(self.serve(reader, writer, b, active))
+            history = [h for h in session.history
+                       if session.group_key and h.get("group") == session.group_key]
+            return asyncio.create_task(self.serve(reader, writer, b, active, history))
         except BaseException:
             writer.close()
             raise
@@ -252,6 +266,17 @@ class Native:
 
 class MausBotApp(ChatAppAdapter):
     id = "mausbot"
+
+    def group_prompt(self, prompt, session, tools):
+        if not isinstance(tools, Native) or not tools.room:
+            return None
+        from agentRelay.core.clean import clean_message, is_background
+
+        cleaned = clean_message(prompt)
+        if is_background(cleaned):
+            return None
+        name = group_label(session, self.id, tools.thread)
+        return f"[{name}]\n{cleaned}"
 
     def strip(self, text: str) -> str:
         text = _strip_preamble(text)

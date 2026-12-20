@@ -142,6 +142,8 @@ m.run()
             turn = items[0]["mausbot"]["turn_id"]
             key = session.active_task_id
             args = dict(task_id=key, turn_id=turn)
+            assert items[0]["task"]["instructions"].startswith("[Group ")
+            assert (await tool("group_history", **args))["messages"] == []
             bots = await tool("mausbot_list_bots", **args)
             assert bots["scope"] == "group"
             assert bots["bots"] == [{"id": "test-id", "name": "Peer"}]
@@ -179,6 +181,13 @@ m.run()
                 await asyncio.sleep(0.02)
             assert len(resumed) == 1 and resumed[0]["task"]["instructions"].endswith(report)
             assert resumed[0]["mausbot"]["turn_id"] != turn
+            history = await tool(
+                "group_history", task_id=session.active_task_id,
+                turn_id=resumed[0]["mausbot"]["turn_id"],
+            )
+            assert [m["text"] for m in history["messages"]] == [
+                items[0]["task"]["instructions"], "ok",
+            ]
             await tool(
                 "task_submit", task_id=resumed[0]["task"]["id"], agent_id=agent, result="final"
             )

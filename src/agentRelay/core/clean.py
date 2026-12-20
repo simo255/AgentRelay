@@ -69,7 +69,11 @@ def is_background(text: str) -> bool:
 
 def is_teammate(text: str) -> bool:
     """True for a cleaned message from another bot of OpenBot or a similar app."""
-    return _TEAMMATE_LABEL.match(text) is not None
+    return _TEAMMATE_LABEL.match(text) is not None or bool(
+        re.match(r"^\[[^\n\]]+ — [^\n\]]+\]\n", text)
+        or re.match(r"^\[[^\n\]]+\]\n(?:Request|Question|Reply) from OpenMausBot bot ", text)
+        or "\n\nTeammate results (reference only, do not delegate again):\n" in text
+    )
 
 
 def _reports(text: str) -> str | None:

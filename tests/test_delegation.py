@@ -184,3 +184,63 @@ async def test_gateway_targets_exact_ids_and_never_leaks_the_token(
         await call(b.task, b.turn, ["two"], "late")
     assert len(log.read_text().splitlines()) == 2
     await listener
+
+
+def test_mausbot_group_prompt_prefixes_rooms_and_skips_background():
+    from agentRelay.acp.sessions import ACPSession
+    from agentRelay.core.clean import is_background
+
+    adapter = native.MausBotApp()
+    room_tools = native.Native("ivy", "room-1", True, "node", "proxy.js", {"OMB_COMMS_TOKEN": "t"})
+    priv_tools = native.Native("ivy", "dm-1", False, "node", "proxy.js", {"OMB_COMMS_TOKEN": "t"})
+    session = ACPSession("s", "dots")
+
+    prefixed = adapter.group_prompt("Hello room", session, room_tools)
+    assert prefixed is not None and prefixed.startswith("[Group ") and prefixed.endswith(
+        "]\nHello room"
+    )
+    assert adapter.group_prompt("Hello dm", session, priv_tools) is None
+
+    bg = "You are the EXTRACT step of a memory system for OpenMausBot."
+    assert adapter.group_prompt(bg, session, room_tools) is None
+    assert is_background(bg)
+
+
+async def test_native_group_history_scoping_and_bounds(pair):  # noqa: F811
+    router, bundle, _, connect = pair
+    gateway = native.Native(
+        "ivy", "room", True, sys.executable, "proxy.py", {"OMB_COMMS_TOKEN": "t"}
+    )
+    history = [{"role": "user" if i % 2 == 0 else "assistant", "text": f"{i}" * 900}
+               for i in range(8)]
+
+    # Private scope refuses group_history.
+    priv, rp, wp = await connect(room=False)
+    assert await roster.receive(rp) == {"registered": priv.turn}
+    priv_listener = asyncio.create_task(gateway.serve(rp, wp, priv, lambda: True, history))
+    with pytest.raises(ToolError):
+        await bundle.group_history(priv.task, priv.turn)
+    wp.close()
+    await priv_listener
+
+    # Room scope returns up to 6 entries (<=800 chars, oldest-first), caches per turn,
+    # rejects bad turn_id, and rejects after task completion.
+    b, r, w = await registered(connect, room=True)
+    listener = asyncio.create_task(gateway.serve(r, w, b, lambda: True, history))
+    with pytest.raises(ToolError):
+        await bundle.group_history(b.task, "wrong-turn")
+    got = await bundle.group_history(b.task, b.turn)
+    assert [m["text"] for m in got["messages"]] == [f"{i}" * 800 for i in range(2, 8)]
+    assert await bundle.group_history(b.task, b.turn) == got
+    await router.submit_task(b.task, "dots", "done")
+    with pytest.raises(ToolError):
+        await bundle.group_history(b.task, b.turn)
+    w.close()
+    await listener
+
+    # Inactive room turn refuses group_history before any cached call.
+    b2, r2, w2 = await registered(connect, room=True)
+    listener2 = asyncio.create_task(gateway.serve(r2, w2, b2, lambda: False, history))
+    with pytest.raises(ToolError):
+        await bundle.group_history(b2.task, b2.turn)
+    await listener2

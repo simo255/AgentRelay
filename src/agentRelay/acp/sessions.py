@@ -28,11 +28,14 @@ class ACPSession:
     processed_request_keys: list[str] = field(default_factory=list)
     active_task_id: str | None = None
     updated_at: float = field(default_factory=time.time)
+    group_key: str = ""
+    group_name: str = ""
 
     def append_turn(self, user_text: str, assistant_text: str) -> None:
         """Record a completed turn, bounded to MAX_HISTORY_TURNS pairs."""
-        self.history.append({"role": "user", "text": user_text})
-        self.history.append({"role": "assistant", "text": assistant_text})
+        scope = {"group": self.group_key} if self.group_key else {}
+        self.history.append({"role": "user", "text": user_text, **scope})
+        self.history.append({"role": "assistant", "text": assistant_text, **scope})
         self.updated_at = time.time()
         max_items = MAX_HISTORY_TURNS * 2
         if len(self.history) > max_items:
@@ -76,7 +79,8 @@ class ACPSessionStore:
                 cwd=str(item.get("cwd", "")),
                 closed=bool(item.get("closed", False)),
                 history=[
-                    {"role": str(h["role"]), "text": str(h["text"])}
+                    {"role": str(h["role"]), "text": str(h["text"]),
+                     **({"group": str(h["group"])} if h.get("group") else {})}
                     for h in item.get("history", [])
                     if isinstance(h, dict) and "role" in h and "text" in h
                 ],
@@ -85,6 +89,8 @@ class ACPSessionStore:
                 ],
                 active_task_id=item.get("active_task_id"),
                 updated_at=float(item.get("updated_at") or time.time()),
+                group_key=str(item.get("group_key") or ""),
+                group_name=str(item.get("group_name") or ""),
             )
 
     def save(self) -> None:

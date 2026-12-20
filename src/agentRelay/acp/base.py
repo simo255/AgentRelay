@@ -31,6 +31,7 @@ class Turn:
     timeout: float
     # Tools bound to the session now. None after a cancel.
     current: Callable[[], object]
+    prompt: str = field(default="", repr=False)
 
 
 class ChatTools(Protocol):
@@ -46,6 +47,16 @@ class ChatAppAdapter:
     """How one app writes its messages and offers its bots. Override only what the app needs."""
 
     id: str
+
+    def local_reply(self, prompt: str) -> str | None:
+        """Answer a recognized internal app request without opening a cloud task."""
+        return None
+
+    def group_prompt(
+        self, prompt: str, session: ACPSession, tools: ChatTools | None
+    ) -> str | None:
+        """Return a compact group message, or None when this adapter does not apply."""
+        return None
 
     def is_context(self, text: str) -> bool:
         """True for a text block the app wrote for its own agents, which must not be relayed."""

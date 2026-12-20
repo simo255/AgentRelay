@@ -22,7 +22,7 @@ jobs:
           cache-dependency-path: pyproject.toml
       - run: pip install -e ".[dev]"
       - run: ruff check src tests docs scripts
-      - run: pytest -q tests integrations/gemini/test_session.py
+      - run: pytest -q tests integrations/gemini/test_session.py integrations/gemini/test_direct.py
       - run: python scripts/verify_install.py --smoke
   docker:
     runs-on: ubuntu-latest

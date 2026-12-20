@@ -25,10 +25,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 # Bot ID set by the server for turns that arrive by WebSocket, never by a client.
 REMOTE = "remote"
-DENIED = "No matching live OpenMausBot turn"
+DENIED = "No matching live chat turn"
 UNCERTAIN = (
     "The delegation may already have been sent. Do NOT send it again. Tell the user to check "
-    "OpenMausBot for it."
+    "the original chat for it."
 )
 CALL_TIMEOUT_SEC = 30
 MAX_CALLS = 12
@@ -134,7 +134,8 @@ class Channel:
         return any(
             key.startswith("coordinate:") and call.done() and not call.cancelled()
             and not call.exception()
-            and any(r["outcome"] != "failed" for r in call.result().get("receipts", []))
+            and any(r["outcome"] not in {"failed", "uncertain"}
+                    for r in call.result().get("receipts", []))
             for key, call in self.calls.items()
         )
 
@@ -182,10 +183,13 @@ class RosterBroker:
         try:
             hello = await asyncio.wait_for(receive(reader), 3)
             seconds = min(float(hello["seconds"]), MAX_TURN_SEC)
+            # Older gateways only register private sessions.
+            room = hello.get("room", False)
+            thread = hello["thread"] if room else hello["session"]
             # Clocks of two computers differ, so the deadline is set here.
             b = Binding(
                 hello["task"], uuid4().hex, REMOTE, hello["agent"], hello["session"],
-                hello["session"], False, time.monotonic() + seconds,
+                thread, room, time.monotonic() + seconds,
             )
             if b.valid(REMOTE):
                 await self.hold(b, reader, writer)
@@ -265,7 +269,7 @@ class RosterBroker:
                 op == "coordinate"
                 and sum(k.startswith("coordinate:") for k in ch.calls) >= MAX_DELEGATIONS
             ):
-                raise PermissionError("Too many OpenMausBot calls in this turn. Finish it now.")
+                raise PermissionError("Too many bot calls in this turn. Finish it now.")
             # A lost HTTP request must not cancel or repeat the native call: the same
             # request joins the running one and reads the same outcome.
             call = ch.calls[key] = asyncio.create_task(self._execute(ch, op, args))
@@ -309,6 +313,15 @@ class RosterBroker:
             raise PermissionError(DENIED)
         bots = [{"id": x["id"], "name": x["name"]} for x in result["bots"]]
         return {"scope": scope, "bots": bots}
+
+    async def history(self, task_id: str, turn_id: str) -> list[dict]:
+        ctx = self.context(task_id)
+        if not ctx or ctx["scope"] != "group" or ctx["turn_id"] != turn_id:
+            raise PermissionError(DENIED)
+        scope, result = await self._call(task_id, turn_id, "history", {})
+        if scope != "group" or "messages" not in result:
+            raise PermissionError(DENIED)
+        return result["messages"]
 
     async def coordinate(self, task_id: str, turn_id: str, args: dict) -> dict:
         scope, result = await self._call(task_id, turn_id, "coordinate", args)

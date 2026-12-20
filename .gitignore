@@ -28,6 +28,7 @@ oauth_state.json
 mcp_subscriptions.json
 acp_sessions.json
 .claude/
+.codex-attachments/
 migration-openbot.md
 migration-merged/
 .muse-browser/

@@ -16,7 +16,7 @@ from typing import Any
 import httpx
 
 from agentRelay import __version__
-from agentRelay.acp.apps import connect_tools, message_text
+from agentRelay.acp.apps import connect_tools, local_reply, message_text, prompt_for_agent
 from agentRelay.acp.base import Access, ChatTools, Turn
 from agentRelay.acp.sessions import ACPSession, ACPSessionStore
 from agentRelay.core.agents import AGENTS, BOT_ID_SETTINGS, CHAT_AGENTS, GEMINI_NOT_STOPPED
@@ -333,9 +333,17 @@ class ACPGateway:
         sid = session.session_id
         native = self.native.get(sid)
         try:
-            clean_title = (
-                user_text.splitlines()[0][:80] if user_text else "MausBot ACP Turn"
-            )
+            if response := local_reply(self.app, user_text):
+                await self._emit_text_chunk(sid, response)
+                await self._reply(req_id, {"stopReason": "end_turn"})
+                return
+            local_prompt = user_text
+            user_text = prompt_for_agent(local_prompt, session, native)
+            lines = user_text.splitlines()
+            if session.group_key and len(lines) > 1 and lines[1].strip():
+                clean_title = f"{lines[0]} {lines[1]}"[:80]
+            else:
+                clean_title = lines[0][:80] if lines else "MausBot ACP Turn"
             self._creating.add(session.session_id)
             task_id = await self._create_relay_task(
                 client, session, user_text, title=clean_title, wake=native is None
@@ -351,7 +359,8 @@ class ACPGateway:
                         return None if sid in self._cancel_requested else self.native.get(sid)
 
                     turn = Turn(
-                        self.base_url, self.token, session, task_id, self.timeout_sec, current
+                        self.base_url, self.token, session, task_id, self.timeout_sec, current,
+                        prompt=local_prompt,
                     )
                     listener = await asyncio.wait_for(native.attach(turn), native.attach_timeout)
                 except Exception:

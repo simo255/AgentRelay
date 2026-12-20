@@ -165,7 +165,8 @@ Dots and Muse receive instructions from messages. Their prompts forbid risky act
 | `task_submit` | Send the reply |
 | `task_progress` | Show a short status in the chat during long work |
 | `hub_status` | See agents and waiting messages |
-| `mausbot_list_bots`, `mausbot_coordinate`, `mausbot_assignment_status` | Work with other OpenMausBot bots ([details](docs/bot-delegation.md)) |
+| `mausbot_list_bots`, `mausbot_coordinate`, `mausbot_assignment_status` | Work with teammates in OpenMausBot and OpenBot ([details](docs/bot-delegation.md)) |
+| `group_history` | Recover up to six recent excerpts for a live group turn ([scope and limits](docs/bot-delegation.md#group-context)) |
 
 | Document | Content |
 | :--- | :--- |

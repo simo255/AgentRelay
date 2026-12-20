@@ -5,11 +5,26 @@ from __future__ import annotations
 from typing import Any
 
 from agentRelay.acp.base import Access, ChatAppAdapter, ChatTools
+from agentRelay.acp.context import reset_group
 from agentRelay.acp.native import MausBotApp
 from agentRelay.acp.openbot import OpenBotApp
+from agentRelay.acp.sessions import ACPSession
 
 # All adapters are tried in this order, because older versions of the apps do not give their name.
 ADAPTERS: tuple[ChatAppAdapter, ...] = (OpenBotApp(), MausBotApp())
+
+
+def local_reply(app: str | None, prompt: str) -> str | None:
+    return next((a.local_reply(prompt) for a in ADAPTERS if a.id == app), None)
+
+
+def prompt_for_agent(text: str, session: ACPSession, native: ChatTools | None) -> str:
+    """Keep the raw envelope local even when the app has no usable tool server."""
+    for adapter in ADAPTERS:
+        if (message := adapter.group_prompt(text, session, native)) is not None:
+            return message
+    reset_group(session)
+    return text
 
 
 def message_text(prompt: Any) -> str:

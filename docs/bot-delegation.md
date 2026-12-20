@@ -57,13 +57,52 @@ The server and gateway halves must be the same version. Restart both when updati
 ## OpenBot
 
 OpenBot needs none of the settings above. It gives each session a tool server on `127.0.0.1`. The
-gateway uses its `list_agents` and `send_message` tools, with the same limits as above.
+gateway uses the same per-turn limits as above. Upgrade both the server and gateway and
+start a fresh ACP process before testing channel assignments.
+
+- Private chats use `list_agents` and `send_message`.
+- For shared assignments the gateway reads OpenBot's channel, owner and request message
+  from that turn. It checks the source with `channel_history` and filters reachable agents
+  to other channel members. If OpenBot omits the member list on a resumed turn, the gateway
+  uses `list_channels` for that channel. History text is never returned by the roster tool.
+- `mausbot_coordinate` calls `channel_assign` once per selected member. OpenBot retains
+  ownership and permission checks. The original agent stays responsible for the final reply.
+  Each accepted subtask has a separate ID. Check individual receipts before claiming success.
+  Failed channel operations never fall back to private messages or transfer ownership.
+- The adapter uses directly advertised tools or OpenBot's own `tool_call` wrapper.
+  A missing or ambiguous assignment fails the turn closed so the raw envelope is never forwarded
+  and delegation is never attempted. An assignment ID
+  cannot be used as a channel reply message ID.
 
 - OpenBot can run on another computer than AgentRelay, so the gateway opens a WebSocket to
   `/api/turn` for each turn. Only `HUB_API_TOKEN` can open it, never the login of a cloud agent.
-- The OpenBot token stays in the gateway. The server only receives agent IDs, names and status.
+- The OpenBot token stays in the gateway. The relay receives the prompt, routing metadata
+  and tool results, so protect stored channel messages like private chats.
 - `mausbot_assignment_status` shows what each agent is doing now, not one assignment.
 - OpenBot starts a new turn with the answer, which reaches Dots or Muse as a new task.
+
+## Group context
+
+For a shared assignment the gateway sends a short group label, the request, any explicit
+reply quote and results attributed to the assigned teammates. OpenBot's routing packet,
+saved memories and unrelated transcript stay out of the normal message. A resumed turn
+reuses the name for the same channel and agent. When a name is unavailable, including
+OpenMausBot rooms, the gateway uses a short stable label derived from the thread.
+
+When OpenBot asks this gateway to select responders with its internal JSON routing job,
+the gateway returns the configured lead locally. It skips automatic role-based selection
+for that job. The lead can still delegate to the requested teammates. Private messages
+and assignments already addressed to a member bypass this selector.
+
+For missing context, refresh the MCP connector to discover `group_history`. It accepts
+the current task and turn IDs only, and returns at most six excerpts of 800 characters
+each. OpenBot reads the current channel's visible history on demand, including when the
+assignment packet contains only new messages. OpenMausBot
+uses previous turns recorded for the same agent, room and ACP session. Older unscoped
+history is excluded. No polling or summarization model is needed.
+
+The group label is a hint for the model. It cannot isolate a provider's shared memory.
+Task and turn IDs still travel in the MCP control fields for authenticated tool calls.
 
 ## Checks
 
