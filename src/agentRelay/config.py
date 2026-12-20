@@ -58,6 +58,9 @@ class Settings(BaseSettings):
     muse_ws_bundle: str = ""
     # Gemini Agent: file with the dedicated Google web session. Empty keeps the inbox.
     gemini_session_path: str = ""
+    # Optional persistent Chrome profile for on-demand session renewal on SignedOut.
+    gemini_profile_path: str = ""
+    gemini_chrome_user: str = ""
 
     # OpenAI Dots
     dots_mcp_events_enabled: bool = True

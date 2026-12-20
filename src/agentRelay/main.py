@@ -102,7 +102,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             mcp_events_enabled=cfg.dots_mcp_events_enabled,
         ),
         "duet": InboxBridge("duet"),
-        "gemini": GeminiBridge(cfg.gemini_session_path),
+        "gemini": GeminiBridge(
+            cfg.gemini_session_path,
+            cfg.gemini_profile_path,
+            cfg.gemini_chrome_user,
+        ),
         "muse": MuseBridge(cfg.muse_session_path, cfg.muse_browser_venv),
         "mausbot": MausBotBridge(
             webhook_url=cfg.mausbot_webhook_url,

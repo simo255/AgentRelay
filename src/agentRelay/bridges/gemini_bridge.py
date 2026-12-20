@@ -8,6 +8,7 @@ import re
 import time
 from pathlib import Path
 
+from agentRelay.bridges.gemini_browser import refresh_session
 from agentRelay.bridges.gemini_session import open_session, save_thread
 from agentRelay.bridges.gemini_transport import Rejected, SignedOut, send
 from agentRelay.bridges.inbox_bridge import InboxBridge
@@ -50,10 +51,19 @@ def task_prompt(task: TaskRead, turn: str | None = None) -> str:
 
 
 class GeminiDirect:
-    def __init__(self, router, session_path: str, roster=None):
+    def __init__(
+        self,
+        router,
+        session_path: str,
+        roster=None,
+        profile_path: str = "",
+        chrome_user: str = "",
+    ):
         self.router = router
         self.roster = roster
         self.session_path = Path(session_path)
+        self.profile_path = profile_path
+        self.chrome_user = chrome_user
         self.jobs = {}
         self.slot = asyncio.Lock()
         # True while the server stops: unfinished messages are handled by resume().
@@ -99,7 +109,7 @@ class GeminiDirect:
             job.cancel()
         await asyncio.gather(*jobs, return_exceptions=True)
 
-    def _deliver(self, prompt):
+    def _deliver_once(self, prompt):
         with open_session(self.session_path) as (client, session):
             # open_session has just checked the Agent page. Loading it again only adds a wait.
             reply = send(client, session, prompt, page_checked=True)
@@ -110,6 +120,20 @@ class GeminiDirect:
             else:
                 logger.warning("Gemini did not name its last message")
             return reply.text
+
+    def _deliver(self, prompt):
+        try:
+            return self._deliver_once(prompt)
+        except SignedOut:
+            if not self.profile_path:
+                raise
+            logger.info("Gemini signed out; refreshing session from Chrome profile")
+            refresh_session(
+                Path(self.profile_path),
+                self.session_path,
+                user=self.chrome_user or None,
+            )
+            return self._deliver_once(prompt)
 
     async def _approved(self, task_id, channel) -> bool:
         """Keep the turn open until Gemini contacts the other bot, or nobody approves it."""
@@ -184,14 +208,27 @@ class GeminiDirect:
 
 
 class GeminiBridge(InboxBridge):
-    def __init__(self, session_path: str = "") -> None:
+    def __init__(
+        self,
+        session_path: str = "",
+        profile_path: str = "",
+        chrome_user: str = "",
+    ) -> None:
         super().__init__("gemini")
         self.session_path = session_path
+        self.profile_path = profile_path
+        self.chrome_user = chrome_user
         self.direct: GeminiDirect | None = None
 
     def bind(self, router, roster=None) -> None:
         if self.session_path:
-            self.direct = GeminiDirect(router, self.session_path, roster)
+            self.direct = GeminiDirect(
+                router,
+                self.session_path,
+                roster,
+                profile_path=self.profile_path,
+                chrome_user=self.chrome_user,
+            )
             router.gemini_direct = self.direct
 
     async def wake(self, task: TaskRead) -> DispatchResult:
