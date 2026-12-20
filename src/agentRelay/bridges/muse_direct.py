@@ -90,7 +90,8 @@ class MuseDirect:
         self.closing = False
         # Set by the application when alerts are on.
         self.on_approval = None
-        self.alerts = set()
+        # Alerts and usage reads that run beside the messages.
+        self.background = set()
         # Last status of the turn that holds the slot.
         self.activity = ""
 
@@ -117,6 +118,11 @@ class MuseDirect:
         if job and job is not asyncio.current_task():
             job.cancel()
 
+    def _background(self, work):
+        job = asyncio.create_task(work)
+        self.background.add(job)
+        job.add_done_callback(self.background.discard)
+
     def _ask_stop(self, proc):
         if proc is None or proc.stdin is None:
             return
@@ -127,7 +133,7 @@ class MuseDirect:
 
     async def close(self):
         self.closing = True
-        jobs = [*self.jobs.values(), *self.alerts]
+        jobs = [*self.jobs.values(), *self.background]
         for job in jobs:
             job.cancel()
         await asyncio.gather(*jobs, return_exceptions=True)
@@ -193,7 +199,11 @@ class MuseDirect:
             self.sent.discard(task.id)
             self.stopping.discard(task.id)
 
-    async def _refresh_quota(self):
+    def _refresh_quota(self):
+        """Read the usage in the background, so that the next message does not wait for it."""
+        self._background(self._read_quota())
+
+    async def _read_quota(self):
         try:
             await self.router.bridges["muse"].refresh_quota()
         except Exception as exc:
@@ -273,9 +283,7 @@ class MuseDirect:
             shown.append(note)
         if code == APPROVAL and self.on_approval:
             detail = "" if note == NOTES[APPROVAL] else note.split(": ", 1)[-1]
-            job = asyncio.create_task(self.on_approval(task, detail))
-            self.alerts.add(job)
-            job.add_done_callback(self.alerts.discard)
+            self._background(self.on_approval(task, detail))
 
     async def _recover(self, turn):
         """Read a finished reply after the worker died. Never send the question again."""
@@ -345,7 +353,7 @@ class MuseDirect:
             answer = await self._answer(task, proc)
             self.router.bridges["muse"].out_of_credits = False
             await self.router.submit_task(task.id, "muse", answer)
-            await self._refresh_quota()
+            self._refresh_quota()
             logger.info("Muse WS complete in %.2fs", time.monotonic() - start)
         except Exception as exc:
             logger.warning("Muse WS failure sent=%s type=%s", sent, type(exc).__name__)
@@ -356,14 +364,14 @@ class MuseDirect:
                 if recovered:
                     self.router.bridges["muse"].out_of_credits = False
                     await self.router.submit_task(task.id, "muse", recovered)
-                    await self._refresh_quota()
+                    self._refresh_quota()
                     logger.info("Muse WS complete in %.2fs", time.monotonic() - start)
                 else:
                     await self.router.cancel_task(
                         task.id, FAILURES.get(
                             self.activity, UNCERTAIN)
                     )
-                    await self._refresh_quota()
+                    self._refresh_quota()
         finally:
             if proc is not None:
                 if sent and task.id in self.stopping:

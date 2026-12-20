@@ -33,6 +33,9 @@ function connect(cookie: string, vm: string, production: boolean, elapsed: () =>
   })
 }
 
+// Short at first: a sleeping VM is often ready well before the last attempt.
+const RETRY_DELAYS_MS = [1500, 1500, 2000, 3000, 4000, 4000]
+
 async function readyGateway(gw: MuseNativeGateway, production: boolean, elapsed: () => number) {
   // A sleeping VM may accept a wake before its gateway is ready.
   // No message has been submitted here. Never replay a chat turn.
@@ -41,10 +44,10 @@ async function readyGateway(gw: MuseNativeGateway, production: boolean, elapsed:
       await gw.connect()
       return
     } catch (e: any) {
-      if (attempt >= 2 || e?.code !== 'handshake_failed' ||
+      if (attempt >= RETRY_DELAYS_MS.length || e?.code !== 'handshake_failed' ||
           ![502, 503, 504].includes(e?.status)) throw e
       if (!production) console.log('connection retry', e.status, elapsed())
-      await delay(attempt === 0 ? 6000 : 10000)
+      await delay(RETRY_DELAYS_MS[attempt])
     }
   }
 }

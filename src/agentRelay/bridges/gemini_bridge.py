@@ -83,7 +83,8 @@ class GeminiDirect:
 
     def _deliver(self, prompt):
         with open_session(self.session_path) as (client, session):
-            reply = send(client, session, prompt)
+            # open_session has just checked the Agent page. Loading it again only adds a wait.
+            reply = send(client, session, prompt, page_checked=True)
             if reply.request and reply.response:
                 save_thread(
                     self.session_path, reply.conversation, reply.request, reply.response

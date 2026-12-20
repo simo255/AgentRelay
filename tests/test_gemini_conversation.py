@@ -25,10 +25,11 @@ def gemini(tmp_path, monkeypatch):
     save(path, Session("xsrf", "ctx", "sig"), COOKIES, {})
     # Files saved by older versions name the user's main discussion.
     path.write_text(json.dumps(json.loads(path.read_text()) | {"conversation": "c_main"}))
-    state = SimpleNamespace(path=path, sent=[], chats={}, broken=False)
+    state = SimpleNamespace(path=path, sent=[], chats={}, broken=False, pages=0)
 
     def answer(request):
         if request.url.path == "/agent":
+            state.pages += 1
             return httpx.Response(200, text=PAGE)
         if request.method == "GET":
             return httpx.Response(200, text="xsrf-token")
@@ -64,6 +65,11 @@ def test_every_message_continues_the_same_separate_discussion(gemini):
         assert request["userSelectedFeatureMode"] == "FEATURE_MODE_REMY"
         assert "isAgentDirectMessage" not in request
         assert variables["isAgentDirectMessage"] is False
+
+
+def test_a_message_loads_the_agent_page_once(gemini):
+    GeminiDirect(None, str(gemini.path))._deliver("Hi")
+    assert (gemini.pages, len(gemini.sent)) == (1, 1)
 
 
 def test_a_new_sign_in_keeps_the_discussion(gemini):

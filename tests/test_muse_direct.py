@@ -116,6 +116,27 @@ async def test_burst_keeps_one_process_and_matches_replies(direct):
     assert (await direct.router.repository.get_task(b.id)).result == "second"
 
 
+async def test_next_message_does_not_wait_for_the_usage_read(direct):
+    reading = asyncio.Event()
+
+    async def slow_read():
+        reading.set()
+        await asyncio.Event().wait()
+
+    direct.router.bridges["muse"].refresh_quota = slow_read
+    direct._open = AsyncMock(side_effect=[
+        process(b'{"ready":true}', b'{"answer":"first"}'),
+        process(b'{"ready":true}', b'{"answer":"second"}'),
+    ])
+    tasks = [await send(direct), await send(direct)]
+    await asyncio.wait_for(asyncio.gather(*direct.jobs.values()), 5)
+    await asyncio.wait_for(reading.wait(), 2)
+    assert [(await direct.router.repository.get_task(t.id)).result for t in tasks] == [
+        "first", "second"]
+    await direct.close()
+    assert not direct.background
+
+
 async def test_status_reaches_the_chat_and_approval_alerts_once(direct):
     repo = direct.router.repository
     direct.on_approval = AsyncMock()
