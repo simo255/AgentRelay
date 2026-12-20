@@ -11,7 +11,7 @@ from agentRelay import __version__
 from agentRelay.bridges import gemini_bridge, muse_direct
 from agentRelay.core.agents import AGENTS, GEMINI_NOT_STOPPED
 from agentRelay.core.apps import OTHER_APPS
-from agentRelay.core.router import STOPPED
+from agentRelay.core.router import DOTS_BACKGROUND, STOPPED
 from agentRelay.core.schemas import AgentRead, AgentStatus, AgentSummary
 from agentRelay.mcp_server.events import is_current
 from agentRelay.ui.problems import AGENT_STATES, PROBLEMS, STATES
@@ -27,6 +27,7 @@ APPS = {app.id: app.name for app in OTHER_APPS.values()}
 REASONS = {
     GEMINI_NOT_STOPPED: None,
     STOPPED: None,
+    DOTS_BACKGROUND: None,
     gemini_bridge.BACKGROUND_REFUSED: None,
     gemini_bridge.SIGNED_OUT: "gemini_signed_out",
     gemini_bridge.NO_ANSWER: "approval_missed",

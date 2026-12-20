@@ -11,7 +11,7 @@ import pytest
 from sqlalchemy import update
 
 from agentRelay.bridges.gemini_bridge import BACKGROUND_REFUSED, GeminiDirect
-from agentRelay.core.router import STOPPED
+from agentRelay.core.router import DOTS_BACKGROUND, STOPPED
 from agentRelay.db.models import Agent, Task
 from agentRelay.ui.problems import PROBLEMS
 from agentRelay.ui.setup_guide import BOT_GUIDE
@@ -80,12 +80,14 @@ async def test_exchange_explains_its_problem(
         assert "Nothing to fix" in html
 
 
-async def test_background_job_kept_from_gemini_is_not_a_problem(panel, app_instance):
+@pytest.mark.parametrize("agent, reason", [
+    ("gemini", BACKGROUND_REFUSED), ("dots", DOTS_BACKGROUND)])
+async def test_refused_background_job_is_not_a_problem(panel, app_instance, agent, reason):
     repo = app_instance.state.repository
-    task = await repo.create_task("mausbot", "gemini", "Job", "Job")
-    await app_instance.state.router.cancel_task(task.id, BACKGROUND_REFUSED)
+    task = await repo.create_task("mausbot", agent, "Job", "Job")
+    await app_instance.state.router.cancel_task(task.id, reason)
     html = await panel("exchange/" + task.id)
-    assert BACKGROUND_REFUSED in html and 'class="problem"' not in html
+    assert reason in html and 'class="problem"' not in html
 
 
 async def test_message_waiting_for_an_earlier_one_is_not_a_problem(panel, app_instance, tmp_path):

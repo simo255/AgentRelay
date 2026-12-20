@@ -11,7 +11,7 @@ from datetime import UTC, timedelta
 from typing import TYPE_CHECKING, Any
 
 from agentRelay.core.agents import AGENTS, GEMINI_NOT_STOPPED, normalize_agent
-from agentRelay.core.clean import clean_message, clean_title
+from agentRelay.core.clean import clean_message, clean_title, is_background
 from agentRelay.core.event_bus import EventBus
 from agentRelay.core.schemas import (
     AgentRead,
@@ -40,6 +40,8 @@ DELIVERY_ERROR_SEC = 5.0
 
 CANCELLED = "Cancelled by ACP client"
 STOPPED = "Stopped from the dashboard"
+# OpenBot waits 30 seconds for most of them, and Dots never answered one in time.
+DOTS_BACKGROUND = "Background jobs are not sent to Dots, which is too slow for them."
 # Closed only because nobody answered in time. These still accept a reply.
 CHAT_TIMEOUT = "Timed out: the chat stopped waiting"
 NO_ANSWER = "Timed out: no reply after two reminders"
@@ -184,6 +186,9 @@ class AgentRouter:
         )
 
         dispatch_result: DispatchResult | None = None
+        if (to_agent == "dots" and from_agent == "mausbot" and not notify_origin
+                and is_background(task.instructions)):
+            return await self.cancel_task(task.id, DOTS_BACKGROUND) or task, None
         if wake_target:
             dispatch_result = await self.dispatch(task)
             refreshed = await self.repository.get_task(task.id)
