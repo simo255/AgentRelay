@@ -1,11 +1,13 @@
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 
 from agentRelay.bridges.gemini_bridge import GeminiDirect
-from agentRelay.bridges.gemini_transport import Rejected, parse
+from agentRelay.bridges.gemini_transport import Rejected, Session, parse, send
 from agentRelay.config import Settings
 from agentRelay.main import create_app
 
@@ -120,3 +122,54 @@ async def test_background_jobs_stay_out_of_the_discussion(text, reaches_gemini):
     assert bool(sent) is reaches_gemini
     assert router.submit_task.await_count == reaches_gemini
     assert router.cancel_task.await_count == (not reaches_gemini)
+
+
+@pytest.mark.parametrize("after, expected", [
+    (_frame("Answer with a link"), "Answer with a link"),
+    ({"errors": ["suggestions failed"]}, "Answer"),
+    (_frame("Answer", phase="REQUIRES_CLIENT_ACTION"), "Answer"),
+])
+def test_what_follows_a_completed_answer_never_loses_it(after, expected):
+    raw = "\n".join(json.dumps(frame) for frame in (_frame("Answer"), after)).encode()
+    assert parse(raw, "turn", "")[-1] == expected
+    # Alone, a later step is still refused unless it is complete.
+    if expected == "Answer":
+        with pytest.raises(Rejected):
+            parse(json.dumps(after).encode(), "turn", "")
+
+
+def test_a_later_step_of_another_discussion_is_still_refused():
+    raw = "\n".join(json.dumps(f) for f in (_frame("Answer"), _frame("Other", cid="x"))).encode()
+    with pytest.raises(Rejected, match="different conversation"):
+        parse(raw, "turn", "")
+
+
+def test_a_long_streamed_reply_is_accepted():
+    text = "x" * 3000
+    steps = [_frame(text[:i] + " " * 8 * i, phase="RUNNING") for i in range(5, 3000, 5)]
+    raw = json.dumps([*steps, _frame(text)]).encode()
+    assert len(raw) > 4 * 2**20
+
+    def reply(request):
+        return httpx.Response(200, content=raw.replace(
+            b'"generate": {', b'"generate": {"clientTurnId": "%s", ' % json.loads(
+                request.content)["variables"]["input"]["clientTurnId"].encode()))
+
+    with httpx.Client(transport=httpx.MockTransport(reply)) as client:
+        found = send(client, Session("a", "b", "c"), "long question", page_checked=True)
+    assert found.text == text
+
+
+async def test_log_says_why_a_reply_was_refused(app_instance, caplog):
+    router = app_instance.state.router
+    direct = GeminiDirect(router, "unused")
+
+    def deliver(_prompt):
+        parse(json.dumps(_frame("private text", phase="HANDED_OFF")).encode(), "turn", "")
+
+    direct._deliver = deliver
+    task = await router.repository.create_task("mausbot", "gemini", "t", "i")
+    direct.start(task)
+    await direct.jobs[task.id]
+    assert "turn blocked or interrupted: HANDED_OFF" in caplog.text
+    assert "private text" not in caplog.text

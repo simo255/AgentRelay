@@ -17,6 +17,8 @@ ORIGIN = "https://gemini.google.com"
 AGENT = f"{ORIGIN}/agent"
 ENDPOINT = f"{ORIGIN}/_/BardChatUi/graphql/schemas/GEMINI_WEB_GRAPHQL/executeSubscription"
 MAX_BYTES = 4 * 1024 * 1024
+# Each step of a streamed reply repeats the text written so far, so a long one is large.
+MAX_STREAM_BYTES = 32 * 1024 * 1024
 TURN_SEC = 180
 
 _BLOCKED_PHASES = frozenset({"FAILED", "STOPPED", "HANDED_OFF", "REQUIRES_CLIENT_ACTION"})
@@ -155,7 +157,10 @@ def _validate_scope(
 
 
 def parse(raw: bytes | bytearray, turn: str, expected: str) -> tuple[str, str, str, str]:
-    """Extract (conversation_id, request_id, response_id, answer_text) from a stream."""
+    """Extract (conversation_id, request_id, response_id, answer_text) from a stream.
+
+    The last completed text wins. What follows a completed answer never loses it.
+    """
     conversation: str | None = None
     request_id = ""
     response_id = ""
@@ -163,6 +168,8 @@ def parse(raw: bytes | bytearray, turn: str, expected: str) -> tuple[str, str, s
 
     for item in frames(raw):
         if not isinstance(item, dict) or item.get("errors") or item.get("error"):
+            if final_answer:
+                break
             raise Rejected("stream error")
 
         gen = (item.get("data") or {}).get("generate")
@@ -171,7 +178,10 @@ def parse(raw: bytes | bytearray, turn: str, expected: str) -> tuple[str, str, s
 
         phase = gen.get("phase")
         if gen.get("error") or phase in _BLOCKED_PHASES:
-            raise Rejected("turn blocked or interrupted")
+            if final_answer:
+                break
+            state = phase if phase in _BLOCKED_PHASES else "error"
+            raise Rejected(f"turn blocked or interrupted: {state}")
 
         turn_node = gen.get("turn") or {}
         ids_node = turn_node.get("currentTurnIdentifiers") or {}
@@ -201,15 +211,12 @@ def parse(raw: bytes | bytearray, turn: str, expected: str) -> tuple[str, str, s
             for choice in resp_node.get("modelResponses", [])
             if not selected_id or choice.get("responseId") == selected_id
         ]
-        if not choices and final_answer and not selected_id:
+        if not choices and final_answer:
             continue
         if len(choices) != 1:
             raise Rejected("missing or ambiguous reply")
 
-        text = _extract_reply_text(choices[0])
-        if final_answer and final_answer != text:
-            raise Rejected("invalid final reply")
-        final_answer = text
+        final_answer = _extract_reply_text(choices[0])
         response_id = choices[0].get("responseId") or response_id
 
     if not final_answer or not conversation:
@@ -274,7 +281,7 @@ def send(client: Any, session: Session, prompt: str, *, page_checked: bool = Fal
     ) as response:
         if response.status_code != 200 or str(response.url) != ENDPOINT:
             raise Rejected("delivery unconfirmed")
-        raw = _read_bounded(response, MAX_BYTES, deadline=started + TURN_SEC)
+        raw = _read_bounded(response, MAX_STREAM_BYTES, deadline=started + TURN_SEC)
 
     try:
         cid, request_id, response_id, answer = parse(raw, turn, session.conversation)

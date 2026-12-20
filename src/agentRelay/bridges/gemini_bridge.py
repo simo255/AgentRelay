@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from agentRelay.bridges.gemini_session import open_session, save_thread
-from agentRelay.bridges.gemini_transport import SignedOut, send
+from agentRelay.bridges.gemini_transport import Rejected, SignedOut, send
 from agentRelay.bridges.inbox_bridge import InboxBridge
 from agentRelay.core.clean import is_background, is_teammate
 from agentRelay.core.schemas import DispatchResult, TaskRead
@@ -175,7 +175,9 @@ class GeminiDirect:
             self._refused = self._version()
             await self.router.cancel_task(task.id, SIGNED_OUT)
         except Exception as exc:
-            logger.warning("Gemini direct worker error: %s", type(exc).__name__)
+            # The reasons of Rejected are fixed texts. Other errors could contain private data.
+            reason = f": {exc}" if isinstance(exc, Rejected) else ""
+            logger.warning("Gemini direct worker error: %s%s", type(exc).__name__, reason)
             await self.router.cancel_task(
                 task.id, UNCERTAIN if sent else "Gemini Agent wake-up failed"
             )
