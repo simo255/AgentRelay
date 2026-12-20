@@ -155,8 +155,10 @@ async def test_acp_gateway_end_to_end_continuity_and_persistence(
             break
         await asyncio.sleep(0.05)
     assert [task.instructions for task in pending] == ["Next question"]
+    # Taken before the reply: a finished turn is removed from the list.
+    turn = gw2._inflight_prompts[session_id]
     await router.submit_task(task_id=pending[0].id, agent_id="dots", result="OK")
-    await asyncio.wait_for(gw2._inflight_prompts[session_id], timeout=2)
+    await asyncio.wait_for(turn, timeout=2)
 
     # Switch target dynamically via session/set_config_option -> duet
     await gw2.handle_message(
