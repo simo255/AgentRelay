@@ -65,9 +65,9 @@ AGENTS: dict[str, AgentSpec] = {
     )
 }
 
-# Reason of a message stopped from the chat after Gemini received it. The gateway shows it too.
+# Reason of a message stopped by the user after Gemini received it. The gateway shows it too.
 GEMINI_NOT_STOPPED = (
-    "Cancelled in the chat, but AgentRelay cannot stop Gemini: it may still finish this request. "
+    "Stopped here, but AgentRelay cannot stop Gemini: it may still finish this request. "
     "Check AgentRelay's discussion in the Gemini phone app."
 )
 

@@ -14,7 +14,7 @@ from pathlib import Path
 
 import httpx
 
-from agentRelay.bridges.gemini_transport import AGENT, ORIGIN, Rejected, Session
+from agentRelay.bridges.gemini_transport import AGENT, ORIGIN, Rejected, Session, SignedOut
 
 XSRF_URL = ORIGIN + "/_/BardChatUi/graphql/xsrfToken"
 DEFAULT_BL = "boq_gemini-web-uiserver_20261120.16_p0"
@@ -158,7 +158,7 @@ def fetch_xsrf(client):
 def bootstrap(client, html, cookies):
     wiz = parse_wiz(html)
     if not str(wiz.get("SNlM0e") or ""):
-        raise Rejected("Google sign-in required")
+        raise SignedOut("Google sign-in required")
     signature = SIGNATURE.search(html)
     bl = str(wiz.get("cfb2h") or DEFAULT_BL)
     locale = str(wiz.get("TuX5cc") or "en-US")
@@ -205,7 +205,9 @@ def open_session(path=SESSION_PATH):
     with httpx.Client(trust_env=False, headers={"User-Agent": UA}, timeout=30) as client:
         apply_cookies(client, cookies)
         page = client.get(AGENT, follow_redirects=False, timeout=20)
-        if page.is_redirect or page.status_code != 200 or str(page.url) != AGENT:
+        if page.is_redirect:
+            raise SignedOut("Google sign-in required")
+        if page.status_code != 200 or str(page.url) != AGENT:
             raise Rejected("saved session cannot open Agent")
         refreshed, cookies, meta = bootstrap(client, page.text, cookies)
         save(path, refreshed, cookies, meta)

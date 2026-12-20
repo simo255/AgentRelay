@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from agentRelay.bridges.gemini_session import open_session, save_thread
-from agentRelay.bridges.gemini_transport import send
+from agentRelay.bridges.gemini_transport import SignedOut, send
 from agentRelay.bridges.inbox_bridge import InboxBridge
 from agentRelay.core.clean import is_background, is_teammate
 from agentRelay.core.schemas import DispatchResult, TaskRead
@@ -22,6 +22,11 @@ logger.setLevel(logging.INFO)
 APPROVAL_NOTE = "🔐 Gemini needs your approval. Open the discussion AgentRelay uses in Gemini."
 APPROVAL_WAIT_SEC = 600.0
 UNCERTAIN = "Gemini delivery uncertain. Check AgentRelay's discussion in Gemini before resending."
+SIGNED_OUT = "Gemini did not get this message: Google signed AgentRelay out."
+NO_ANSWER = (
+    "Gemini showed a card instead of an answer. Open the discussion AgentRelay "
+    "uses in Gemini: it may be waiting for your approval."
+)
 BACKGROUND_REFUSED = "Background jobs are kept out of the Gemini discussion."
 _CARD = re.compile(r"https?://googleusercontent\.com/[a-z_]*card[a-z_]*/\S+")
 
@@ -53,9 +58,22 @@ class GeminiDirect:
         self.slot = asyncio.Lock()
         # True while the server stops: unfinished messages are handled by resume().
         self.closing = False
+        # Version of the session file that Google refused. A new file is trusted again.
+        self._refused: int | None = None
 
     def ready(self) -> bool:
         return self.session_path.is_file()
+
+    def _version(self) -> int | None:
+        try:
+            return self.session_path.stat().st_mtime_ns
+        except OSError:
+            return None
+
+    @property
+    def signed_out(self) -> bool:
+        """Whether only a new sign-in by the user can make the wake-up work again."""
+        return self._version() in {None, self._refused}
 
     async def resume(self, task, data):
         """Continue a message after a restart. One that was sent is never sent again."""
@@ -140,21 +158,22 @@ class GeminiDirect:
                 answer = without_cards(await asyncio.shield(work))
             finally:
                 self._release(work)
+            self._refused = None
             # The user approves in Gemini, so other messages must not wait for that.
             if not answer and channel and await self._approved(task.id, channel):
                 answer = "I passed on your message. The reply will arrive here."
             if answer:
                 await self.router.submit_task(task.id, "gemini", answer)
             else:
-                await self.router.cancel_task(
-                    task.id,
-                    "Gemini showed a card instead of an answer. Open the discussion AgentRelay "
-                    "uses in Gemini: it may be waiting for your approval.",
-                )
+                await self.router.cancel_task(task.id, NO_ANSWER)
         except asyncio.CancelledError:
             if not self.closing:
                 await self.router.cancel_task(task.id, "Gemini transport interrupted")
             raise
+        except SignedOut:
+            logger.warning("Gemini direct worker: Google sign-in required")
+            self._refused = self._version()
+            await self.router.cancel_task(task.id, SIGNED_OUT)
         except Exception as exc:
             logger.warning("Gemini direct worker error: %s", type(exc).__name__)
             await self.router.cancel_task(

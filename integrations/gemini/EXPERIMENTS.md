@@ -62,7 +62,7 @@ The [WeChat bridge](https://github.com/zealxz/gemini-agent-wechat/blob/main/AGEN
 
 ## Experimental direct HTTP worker
 
-[direct.py](direct.py) It uses the unofficial Gemini web transport, which can change independently of the developer API. It leaves model and thinking settings unspecified.
+[direct.py](direct.py) uses the unofficial Gemini web transport, which can change independently of the developer API. It leaves model and thinking settings unspecified.
 
 Run the offline tests with `python -m pytest -q integrations/gemini/test_direct.py`. Running `python integrations/gemini/direct.py` alone only checks the public route and exits without sending. A 200 response can be a sign-in shell.
 

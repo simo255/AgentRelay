@@ -39,6 +39,7 @@ WAKE_RETRY_DELAYS = (5.0, 30.0, 120.0, 300.0)
 DELIVERY_ERROR_SEC = 5.0
 
 CANCELLED = "Cancelled by ACP client"
+STOPPED = "Stopped from the dashboard"
 # Closed only because nobody answered in time. These still accept a reply.
 CHAT_TIMEOUT = "Timed out: the chat stopped waiting"
 NO_ANSWER = "Timed out: no reply after two reminders"
@@ -145,6 +146,7 @@ class AgentRouter:
         notify_origin: bool = True,
         app: str | None = None,
         caller_principal: AuthenticatedPrincipal | None = None,
+        muse_private: bool = False,
     ) -> tuple[TaskRead, DispatchResult | None]:
         """Create a task and optionally dispatch it to the target agent bridge."""
         from_agent = normalize_agent(from_agent)
@@ -166,7 +168,8 @@ class AgentRouter:
             app=app,
             muse_direct=bool(
                 self.muse_direct and to_agent == "muse" and from_agent == "mausbot"
-                and not notify_origin and caller_principal and caller_principal.is_admin
+                and not notify_origin
+                and (muse_private or caller_principal and caller_principal.is_admin)
             ),
         )
         await self._emit(
@@ -187,6 +190,18 @@ class AgentRouter:
             if refreshed is not None:
                 task = refreshed
         return task, dispatch_result
+
+    async def send_again(self, task: TaskRead, title: str, instructions: str) -> TaskRead:
+        """Send a new message by the same route. Its reply cannot return to the old chat."""
+        if task.status not in {"completed", "failed"}:
+            raise ValueError("This message is still open")
+        copy, _ = await self.assign_task(
+            task.from_agent, task.to_agent, title, instructions,
+            notify_origin=task.notify_origin, app=task.app,
+            # A group message never enters Muse's private chat.
+            muse_private=task.context_refs == ["muse_ws"],
+        )
+        return copy
 
     async def dispatch(self, task: TaskRead) -> DispatchResult:
         """Dispatch a task through its bridge, and retry later if the wake-up failed."""
@@ -451,6 +466,9 @@ class AgentRouter:
             )
             allowed = {"queued", "dispatched", "in_progress"} | ({"failed"} if late else set())
             await self._mark_seen(agent_id, caller_principal)
+            if caller_principal is None:
+                # A direct worker carried the reply, so the agent itself was just active.
+                await self.repository.touch_agent(agent_id)
             updated = await self.repository.transition_task_status(
                 task_id=task_id,
                 allowed_from=allowed,
@@ -506,7 +524,8 @@ class AgentRouter:
                 return None
             if existing.status in {"completed", "failed"}:
                 return existing
-            if (self.gemini_direct and reason == CANCELLED and existing.to_agent == "gemini"
+            if (self.gemini_direct and reason in {CANCELLED, STOPPED}
+                    and existing.to_agent == "gemini"
                     and existing.status == "in_progress"
                     and task_id in self.gemini_direct.jobs):
                 reason = GEMINI_NOT_STOPPED

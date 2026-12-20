@@ -12,7 +12,8 @@ from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
 
 from agentRelay.auth import require_ui_auth, resolve_base_url
-from agentRelay.ui.monitor import detail, overview, utc
+from agentRelay.core.router import STOPPED
+from agentRelay.ui.monitor import detail, overview, server_info, utc
 from agentRelay.ui.setup_guide import BOT_GUIDE, guides
 
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
@@ -27,6 +28,7 @@ async def dashboard_page(request: Request) -> HTMLResponse:
     state = request.app.state
     await state.bridges["muse"].refresh_quota()
     ctx = await overview(state)
+    ctx["server"] = server_info(state)
     ctx["bot_guide"] = BOT_GUIDE
     # Show the address used to open the dashboard: a server can have several names.
     ctx["guides"] = guides(resolve_base_url(
@@ -50,7 +52,36 @@ async def exchange_panel(request: Request, task_id: str) -> HTMLResponse:
     return templates.TemplateResponse(request, "exchange.html", await detail(state, task))
 
 
-@router.post("/dispatch")
+def same_site(request: Request) -> None:
+    """Browsers resend Basic credentials, so a form on another site must not change anything."""
+    if request.headers.get("sec-fetch-site", "same-origin") != "same-origin":
+        raise HTTPException(status_code=403, detail="Cross-site request refused")
+
+
+@router.post("/stop/{task_id}", dependencies=[Depends(same_site)])
+async def ui_stop(request: Request, task_id: str) -> JSONResponse:
+    task = await request.app.state.router.cancel_task(task_id, STOPPED)
+    if task is None:
+        raise HTTPException(status_code=404, detail="Exchange not found")
+    return JSONResponse({"id": task.id})
+
+
+@router.post("/again/{task_id}", dependencies=[Depends(same_site)])
+async def ui_send_again(
+    request: Request, task_id: str, title: str = Form(...), instructions: str = Form(...)
+) -> JSONResponse:
+    state = request.app.state
+    task = await state.repository.get_task(task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="Exchange not found")
+    try:
+        copy = await state.router.send_again(task, title, instructions)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return JSONResponse({"id": copy.id})
+
+
+@router.post("/dispatch", dependencies=[Depends(same_site)])
 async def ui_dispatch_task(
     request: Request,
     from_agent: str = Form(...),
@@ -58,9 +89,6 @@ async def ui_dispatch_task(
     title: str = Form(...),
     instructions: str = Form(...),
 ) -> JSONResponse:
-    # Browsers resend Basic credentials, so a form on another site must not create messages.
-    if request.headers.get("sec-fetch-site", "same-origin") != "same-origin":
-        raise HTTPException(status_code=403, detail="Cross-site request refused")
     try:
         task, _ = await request.app.state.router.assign_task(
             from_agent=from_agent,

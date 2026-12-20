@@ -44,17 +44,25 @@
 <dl class="states">{% for key,value in states.items() %}<dt>{{ state(key, states) }}</dt><dd>{{ value[1] }}</dd>{% endfor %}</dl>
 <h2>Every problem and its fix</h2>
 {% for key,p in problems.items() %}<details class="problem" id="help-{{ key }}"><summary>{{ p.title }}</summary>{{ fix(p) }}</details>{% endfor %}
+<h2>This server</h2>
+<dl class="states">{% for name,text in server %}<dt>{{ name }}</dt><dd>{{ text }}</dd>{% endfor %}</dl>
 </main>
 
 <dialog aria-labelledby="new-title"><form action="/ui/dispatch" method="post">
 <h2 id="new-title">New message</h2>
-<p>Sends directly to an agent, outside of any OpenMausBot or OpenBot chat. Useful to test a connection.</p>
-<div class="pair">{% for field,label,first in [('from_agent','From','mausbot'),('to_agent','To','')] %}
-<label>{{ label }}<select name="{{ field }}" required>{% if not first %}<option value="">Choose an agent</option>{% endif %}{% for c in cards if c.agent.id not in apps %}<option value="{{ c.agent.id }}" {% if c.agent.id==first %}selected{% endif %}>{{ c.agent.display_name }}</option>{% endfor %}</select></label>{% endfor %}</div>
+<p id="new-text">Sends directly to an agent, outside of any OpenMausBot or OpenBot chat. Useful to test a connection.</p>
+<fieldset class="pair">{% for field,label,first in [('from_agent','From','mausbot'),('to_agent','To','')] %}
+<label>{{ label }}<select name="{{ field }}" required>{% if not first %}<option value="">Choose an agent</option>{% endif %}{% for c in cards if c.agent.id not in apps %}<option value="{{ c.agent.id }}" {% if c.agent.id==first %}selected{% endif %}>{{ c.agent.display_name }}</option>{% endfor %}</select></label>{% endfor %}</fieldset>
 <label>Subject<input required name="title" maxlength="255"></label>
 <label>Message<textarea required name="instructions" rows="5"></textarea></label>
 <p role="alert"></p>
 <div class="actions"><button type="button" id="close">Cancel</button><button class="button">Send message</button></div>
+</form></dialog>
+<dialog id="stop-box" aria-labelledby="stop-title"><form>
+<h2 id="stop-title">Stop this message?</h2>
+<p>The chat stops waiting and a later reply is refused. The agent may still finish work that it already started.</p>
+<p role="alert"></p>
+<div class="actions"><button type="button" id="keep">Keep waiting</button><button class="button">Stop message</button></div>
 </form></dialog>
 <script>{% include 'dashboard.js' %}</script>
 </body></html>

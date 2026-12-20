@@ -140,6 +140,37 @@ PROBLEMS: dict[str, Problem] = {
             "The chat continues by itself if you answer within 15 minutes.",
         ),
     ),
+    "approval_missed": Problem(
+        "It needed your approval",
+        "The agent stopped at a step that only you can allow, so there is no answer.",
+        "AgentRelay never approves anything for you.",
+        (
+            "Open the agent's own app and look for the approval request. For Gemini, open the "
+            "discussion that AgentRelay uses, not your main one.",
+            "Allow or refuse it there, then send the message again if you still need it.",
+        ),
+    ),
+    "uncertain": Problem(
+        "It is not known whether the agent got this message",
+        "The connection was lost after the message left, so no reply could be read.",
+        "AgentRelay does not send it again by itself, because the agent could do the work twice.",
+        (
+            "Open the agent's own app and check whether it did the work.",
+            "If it did not, send the message again.",
+        ),
+    ),
+    "gemini_signed_out": Problem(
+        "Gemini can no longer be woken",
+        "Google asks for a new sign-in, so AgentRelay cannot send messages to Gemini.",
+        "The session file is missing, or Google ended the session. This can happen when the same "
+        "session is used in two places.",
+        (
+            "On your computer, run python integrations/gemini/login.py and sign in.",
+            "Copy the new session file to your server, at the address in GEMINI_SESSION_PATH. No "
+            "restart is needed.",
+            "Send the message again. This warning goes away once the new file is there.",
+        ),
+    ),
     "muse_quota_high": Problem(
         "Muse has used most of its quota",
         "Muse has used at least 80% of its current usage allowance.",
@@ -183,10 +214,12 @@ PROBLEMS: dict[str, Problem] = {
 
 STATES = {
     "queued": ("Waiting", "Saved by AgentRelay. The agent has not been notified yet."),
+    "turn": ("Next in line", "The agent is still on an earlier message. This one follows by "
+             "itself."),
     "sent": ("Delivered", "The wake-up was sent. The agent has not opened the message yet."),
     "read": ("Working", "The agent opened the message and has not replied yet."),
     "answered": ("Answered", "The reply was received and returned to the sender."),
-    "stopped": ("Stopped", "The request was cancelled from the chat. Nothing to fix."),
+    "stopped": ("Stopped", "You stopped it from the chat or this dashboard. Nothing to fix."),
     "problem": ("Problem", "Something needs your attention. Open the exchange to see the fix."),
 }
 
@@ -194,7 +227,8 @@ AGENT_STATES = {
     "active": ("Active", "It contacted AgentRelay in the last five minutes."),
     "ready": ("Ready", "Its wake-up works. It should open a new message quickly."),
     "asleep": ("Asleep", "It cannot be woken now. It reads its messages at its next check, or when "
-               "you ask it to. This is normal for Muse without its optional wake-up."),
+               "you ask it to. This is normal for Claude Duet, and for Muse or Gemini without "
+               "their optional wake-up."),
     "disconnected": ("Disconnected", "It never connected, its connection expired, or Dots lost its "
                      "wake-up. Reconnect it from the Setup page."),
 }

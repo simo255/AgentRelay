@@ -1,9 +1,9 @@
-<svg class="diagram" viewBox="0 0 760 236" role="img" aria-labelledby="dg-t">
-<title id="dg-t">You write in OpenMausBot or OpenBot. The message goes through AgentRelay to Dots or Muse. Dots is woken by a push, Muse watches an address. Both send their reply back through AgentRelay.</title>
+<svg class="diagram" viewBox="0 0 760 252" role="img" aria-labelledby="dg-t">
+<title id="dg-t">You write in OpenMausBot or OpenBot. The message goes through AgentRelay to Dots, Muse or Gemini. Dots is woken by a push, Muse watches an address, and Gemini gets the message directly if you set that up. All send their reply back through AgentRelay.</title>
 <defs><marker id="dg-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0l8 4-8 4z"/></marker></defs>
-<g class="box"><rect x="4" y="78" width="180" height="80" rx="6"/><rect x="292" y="78" width="170" height="80" rx="6" class="hub"/><rect x="580" y="14" width="176" height="80" rx="6"/><rect x="580" y="142" width="176" height="80" rx="6"/></g>
-<g class="name"><text x="94" y="113">Your bot app</text><text x="377" y="113" class="inv">AgentRelay</text><text x="668" y="49">OpenAI Dots</text><text x="668" y="177">Meta Muse</text></g>
-<g class="sub"><text x="94" y="136">OpenMausBot or OpenBot</text><text x="377" y="136" class="inv">your server</text><text x="668" y="72">woken by a push</text><text x="668" y="200">watches an address</text></g>
-<g class="wire"><path d="M188 108h100"/><path d="M288 130H188"/><path d="M466 100L576 48"/><path d="M576 70L466 118"/><path d="M466 124l110 46"/><path d="M576 192L466 144"/></g>
-<g class="sub"><text x="238" y="98">message</text><text x="238" y="150">reply</text></g>
+<g class="box"><rect x="4" y="86" width="180" height="80" rx="6"/><rect x="292" y="86" width="170" height="80" rx="6" class="hub"/><rect x="580" y="6" width="176" height="68" rx="6"/><rect x="580" y="92" width="176" height="68" rx="6"/><rect x="580" y="178" width="176" height="68" rx="6"/></g>
+<g class="name"><text x="94" y="121">Your bot app</text><text x="377" y="121" class="inv">AgentRelay</text><text x="668" y="35">OpenAI Dots</text><text x="668" y="121">Meta Muse</text><text x="668" y="207">Gemini Agent</text></g>
+<g class="sub"><text x="94" y="144">OpenMausBot or OpenBot</text><text x="377" y="144" class="inv">your server</text><text x="668" y="57">woken by a push</text><text x="668" y="143">watches an address</text><text x="668" y="229">direct, optional</text></g>
+<g class="wire"><path d="M188 116h100"/><path d="M288 138H188"/><path d="M466 98L576 32"/><path d="M576 52L466 112"/><path d="M466 120h110"/><path d="M576 134H466"/><path d="M466 142l110 60"/><path d="M576 222L466 156"/></g>
+<g class="sub"><text x="238" y="106">message</text><text x="238" y="158">reply</text></g>
 </svg>

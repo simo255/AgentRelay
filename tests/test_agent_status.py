@@ -1,12 +1,17 @@
 """The status of an agent is deduced from its login, activity and wake-up signal."""
 
+import os
 import time
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from sqlalchemy import update
 
+from agentRelay.bridges import gemini_session
+from agentRelay.bridges.gemini_bridge import SIGNED_OUT, GeminiDirect
+from agentRelay.bridges.gemini_transport import Rejected, SignedOut
 from agentRelay.db.models import Agent
 
 UI = ("test-ui-user", "test-admin-password")
@@ -90,3 +95,72 @@ async def test_dashboard_message_does_not_make_the_sender_active(client):
         "from_agent": "dots", "to_agent": "duet", "title": "T", "instructions": "I"})
     assert sent.status_code == 200
     assert await _status(client, "dots") == "disconnected"
+
+
+@pytest.fixture
+def gemini(app_instance, tmp_path):
+    """The direct wake-up of Gemini, without any call to Google."""
+    router = app_instance.state.router
+    direct = router.gemini_direct = GeminiDirect(router, str(tmp_path / "session.json"))
+    router.bridges["gemini"].direct = direct
+    direct.session_path.write_text("{}", encoding="utf-8")
+    direct._deliver = lambda prompt: "Agent OK"
+    return direct
+
+
+async def test_gemini_is_ready_and_its_replies_count_as_activity(client, app_instance, gemini):
+    state = app_instance.state
+    await _seen(state, "gemini", 3 * 1440)
+    assert await _status(client, "gemini") == "ready"
+    task, _ = await state.router.assign_task("mausbot", "gemini", "Hi", "Hello")
+    await state.router.wait_for_task(task.id, 5)
+    assert await _status(client, "gemini") == "active"
+
+
+async def test_gemini_needs_a_new_sign_in(client, app_instance, gemini):
+    async def ask():
+        task, _ = await app_instance.state.router.assign_task("mausbot", "gemini", "Hi", "Hello")
+        return await app_instance.state.router.wait_for_task(task.id, 5)
+
+    async def page(path="exchanges"):
+        return (await client.get("/ui/partials/" + path, auth=UI)).text
+
+    def fail(error):
+        def deliver(prompt):
+            raise error
+        gemini._deliver = deliver
+
+    # Another failure says nothing about the sign-in.
+    fail(Rejected("response limit"))
+    task = await ask()
+    assert await _status(client, "gemini") == "ready"
+    assert "not known whether the agent got" in await page("exchange/" + task.id)
+
+    fail(SignedOut())
+    task = await ask()
+    assert task.error_message == SIGNED_OUT
+    assert await _status(client, "gemini") != "ready"
+    assert "Gemini can no longer be woken" in await page()
+    assert "#setup/gemini" in await page("exchange/" + task.id)
+
+    # A new session file is trusted without a restart.
+    gemini.session_path.write_text("{} ", encoding="utf-8")
+    later = time.time_ns() + 10**9
+    os.utime(gemini.session_path, ns=(later, later))
+    assert await _status(client, "gemini") == "ready"
+    gemini.session_path.unlink()
+    assert await _status(client, "gemini") != "ready"
+
+
+@pytest.mark.parametrize("code, error", [(302, SignedOut), (503, Rejected)])
+def test_only_a_redirect_means_signed_out(tmp_path, monkeypatch, code, error):
+    transport = httpx.MockTransport(lambda _: httpx.Response(code, headers={"Location": "/x"}))
+    real = httpx.Client
+    monkeypatch.setattr(gemini_session, "load", lambda path: (None, [], {}))
+    monkeypatch.setattr(gemini_session, "load_thread", lambda path: ("", "", ""))
+    monkeypatch.setattr(gemini_session.httpx, "Client",
+                        lambda **kw: real(transport=transport))
+    with pytest.raises(error) as caught:
+        with gemini_session.open_session(tmp_path / "s.json"):
+            pass
+    assert type(caught.value) is error

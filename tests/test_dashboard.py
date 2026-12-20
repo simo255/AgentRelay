@@ -4,13 +4,19 @@ import runpy
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import update
 
+from agentRelay.bridges.gemini_bridge import BACKGROUND_REFUSED, GeminiDirect
+from agentRelay.core.router import STOPPED
 from agentRelay.db.models import Agent, Task
 from agentRelay.ui.problems import PROBLEMS
 from agentRelay.ui.setup_guide import BOT_GUIDE
+
+MESSAGE = {"title": "T", "instructions": "I"}
 
 
 @pytest.fixture
@@ -74,6 +80,36 @@ async def test_exchange_explains_its_problem(
         assert "Nothing to fix" in html
 
 
+async def test_background_job_kept_from_gemini_is_not_a_problem(panel, app_instance):
+    repo = app_instance.state.repository
+    task = await repo.create_task("mausbot", "gemini", "Job", "Job")
+    await app_instance.state.router.cancel_task(task.id, BACKGROUND_REFUSED)
+    html = await panel("exchange/" + task.id)
+    assert BACKGROUND_REFUSED in html and 'class="problem"' not in html
+
+
+async def test_message_waiting_for_an_earlier_one_is_not_a_problem(panel, app_instance, tmp_path):
+    state = app_instance.state
+    direct = state.router.gemini_direct = GeminiDirect(state.router, str(tmp_path / "s.json"))
+    direct.session_path.write_text("{}", encoding="utf-8")
+    state.router.bridges["gemini"].direct = direct
+    await direct.slot.acquire()
+    task, _ = await state.router.assign_task("mausbot", "gemini", "Hi", "Hello")
+    async with state.session_factory() as session:
+        await session.execute(update(Task).where(Task.id == task.id).values(
+            created_at=datetime.now(UTC) - timedelta(minutes=5)))
+        await session.commit()
+    html = await panel("exchange/" + task.id)
+    assert "Next in line" in html and 'class="problem"' not in html
+
+
+async def test_exchange_shows_the_next_wake_up_try(panel, app_instance):
+    repo = app_instance.state.repository
+    task = await repo.create_task("mausbot", "dots", "Hi", "Hello")
+    await repo.add_delivery(task.id, "wake", datetime.now(UTC) + timedelta(minutes=2))
+    assert "Next wake-up try" in await panel("exchange/" + task.id)
+
+
 async def test_exchange_names_consulted_bots(panel, app_instance):
     repo = app_instance.state.repository
     task = await repo.create_task("mausbot", "muse", "Ask", "Ask Shopper")
@@ -113,6 +149,53 @@ async def test_setup_shows_the_address_in_use(client):
     assert "https://other.example.com/wake/muse" in response.text
     assert f'href="{BOT_GUIDE}"' in response.text
     assert (Path(__file__).parents[1] / BOT_GUIDE.split("/blob/main/")[1]).is_file()
+
+
+async def _post(client, path, **kwargs):
+    return await client.post("/ui/" + path, auth=("test-ui-user", "test-admin-password"), **kwargs)
+
+
+async def test_stop_closes_an_open_message(client, panel, app_instance):
+    router = app_instance.state.router
+    task, _ = await router.assign_task("mausbot", "dots", "Hi", "Hello", notify_origin=False)
+    assert "data-stop=" in await panel("exchange/" + task.id)
+    assert (await _post(client, "again/" + task.id, data=MESSAGE)).status_code == 409
+    assert (await _post(client, "stop/" + task.id)).status_code == 200
+    # Even after the time a chat waits, a message that the user stopped is not a problem.
+    async with app_instance.state.session_factory() as session:
+        await session.execute(update(Task).where(Task.id == task.id).values(
+            created_at=datetime.now(UTC) - timedelta(hours=1)))
+        await session.commit()
+    html = await panel("exchange/" + task.id)
+    assert STOPPED in html and 'class="problem"' not in html and "data-again=" in html
+    with pytest.raises(ValueError, match="already finalized"):
+        await router.submit_task(task.id, "dots", "Too late")
+
+
+@pytest.mark.parametrize("refs", [["muse_ws"], []])
+async def test_send_again_takes_the_first_route(client, app_instance, refs):
+    """A chat message keeps its app. Only a private one may enter Muse's private chat."""
+    state = app_instance.state
+    started = []
+    state.router.muse_direct = SimpleNamespace(
+        start=started.append, jobs={}, sent=set(), close=AsyncMock())
+    first = await state.repository.create_task(
+        "mausbot", "muse", "Hi", "Hello", notify_origin=False, app="openbot",
+        muse_direct=bool(refs))
+    await state.router.repository.transition_task_status(first.id, {"queued"}, "completed", "Yes")
+    sent = await _post(client, "again/" + first.id, data=MESSAGE)
+    copy = await state.repository.get_task(sent.json()["id"])
+    assert (copy.app, copy.notify_origin, copy.title) == ("openbot", False, "T")
+    assert copy.context_refs == refs and len(started) == len(refs)
+    assert (await state.repository.get_agent("mausbot")).last_seen_at is None
+
+
+@pytest.mark.parametrize("path", ["stop/none", "again/none"])
+async def test_stop_and_send_again_are_protected(client, path):
+    assert (await client.post("/ui/" + path, data=MESSAGE)).status_code == 401
+    assert (await _post(client, path, data=MESSAGE)).status_code == 404
+    other = await _post(client, path, data=MESSAGE, headers={"Sec-Fetch-Site": "cross-site"})
+    assert other.status_code == 403
 
 
 async def test_missing_exchange(client):

@@ -56,6 +56,7 @@ body:has(main[data-page=x]:not([hidden])){height:100vh}
 .line .asleep span{color:var(--soft)}.line .asleep span::before{content:"○ "}
 .line .disconnected span{color:var(--bad)}.line .disconnected span::before{content:"! ";font-size:inherit;font-weight:700;vertical-align:0}
 .line small{color:var(--soft);font-size:13px;grid-column:1/-1}
+.line .more{display:none;margin-top:4px;line-height:1.45}.line [aria-pressed=true] .more{display:block}
 
 .problem{background:var(--bad-bg);border:1px solid var(--bad-line);border-radius:6px;padding:12px 14px;margin-top:10px}
 .problem>summary,.problem>h3{color:var(--bad);font-weight:600}
@@ -81,6 +82,7 @@ body:has(main[data-page=x]:not([hidden])){height:100vh}
 .state{font-size:13px;color:var(--soft)}
 .state::before{content:"○";margin-right:6px}
 .state.read::before{content:"◐"}
+.state.turn::before{content:"⋯"}
 .state.sent::before{content:"→"}
 .state.answered{color:var(--good)}.state.answered::before{content:"✓"}
 .state.stopped::before{content:"■";font-size:10px;vertical-align:1px}
@@ -93,6 +95,7 @@ body:has(main[data-page=x]:not([hidden])){height:100vh}
 #exchange header{margin-bottom:20px}
 #exchange h2{font-size:24px;outline:0;overflow-wrap:anywhere}
 .meta{color:var(--soft);margin-top:4px}.meta .state{margin-right:8px;font-size:inherit}
+.act{margin-top:12px}
 .back{display:none;margin-bottom:14px}
 .note{color:var(--soft);font-size:14px;margin:12px 0}
 .talk{margin:20px 0 28px}
@@ -142,6 +145,7 @@ dt{color:var(--soft)}
 [data-page=help] .problem{background:var(--surface);border-color:var(--line)}[data-page=help] .problem>summary{color:var(--ink)}
 
 dialog{width:min(560px,calc(100vw - 32px));border:1px solid var(--line);border-radius:8px;background:var(--surface);color:inherit;padding:24px}
+fieldset{border:0;margin:0;padding:0;min-width:0}
 dialog::backdrop{background:#0008}
 form{display:grid;gap:14px}form p{color:var(--soft);font-size:14px}form [role=alert]{color:var(--bad)}form [role=alert]:empty{display:none}
 label{display:grid;gap:4px;font-size:14px;font-weight:600}label>*{font-weight:400;width:100%}

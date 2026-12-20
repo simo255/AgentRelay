@@ -1,4 +1,4 @@
-{% from 'macros.html' import duration, stamp, state, heading, fix %}
+{% from 'macros.html' import duration, stamp, state, heading, fix, setup %}
 {% set t=x.task %}{% set sender=names.get(x.source,x.source) %}{% set target=names.get(t.to_agent,t.to_agent) %}
 <article id="exchange" data-active="{{ 'yes' if x.active }}">
 <a class="back" href="#x">← All exchanges</a>
@@ -6,16 +6,18 @@
 <p class="route">{{ sender }} → {{ target }}</p>
 <h2 tabindex="-1">{{ heading(t, x.follow_up) }}</h2>
 <p class="meta">{{ state(x.state, states) }} {{ duration(x.total) }} · {{ stamp(t.created_at) }}</p>
+<p class="act">{% if x.active %}<button id="stop" data-stop="{{ t.id }}">Stop</button>{% else %}<button id="again" data-again="{{ t.id }}" data-title="{{ t.title }}" data-route="{{ sender }} → {{ target }}">Send again</button>{% endif %}</p>
 </header>
 {% if x.problem %}<section class="problem"><h3>{{ problems[x.problem].title }}</h3>{{ fix(problems[x.problem]) }}
-<a href="#setup/{{ t.to_agent if t.to_agent in ['dots','muse'] else 'openmausbot' }}">Open the setup steps</a></section>
-{% elif x.state=='stopped' %}<p class="note">{{ x.task.error_message if x.task.error_message==gemini_not_stopped else states['stopped'][1] }}</p>{% endif %}
+{{ setup(t.to_agent) }}</section>
+{% elif x.state=='stopped' %}<p class="note">{{ x.note or states['stopped'][1] }}</p>{% endif %}
 
 <section class="talk">
 <div class="message from"><b>{{ sender }}</b><pre>{{ t.instructions }}</pre></div>
 {% if consulted %}<p class="note">{{ target }} asked {{ consulted|map(attribute='name')|join(', ') }}. The result arrives as a new exchange.</p>{% endif %}
 {% if t.result %}<div class="message to"><b>{{ target }}</b><pre>{{ t.result }}</pre></div>
 {% elif x.active %}<div class="message to waiting"><b>{{ target }}</b><p>{{ x.note or states[x.state][1] }}</p></div>{% endif %}
+{% if next %}<p class="note">{{ next[0] }}: {{ stamp(next[1],'clock') }}</p>{% endif %}
 </section>
 
 <section class="timing" aria-label="Timing"><h3>Where the time went</h3>

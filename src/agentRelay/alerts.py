@@ -11,7 +11,9 @@ from typing import Any
 
 from agentRelay.core.agents import AGENTS
 from agentRelay.ui.monitor import (
+    delivery_steps,
     exchange,
+    gemini_signed_out,
     login_issue,
     quota_issue,
     subscription_issue,
@@ -122,19 +124,23 @@ class AlertMonitor:
             if agent.id == "muse" and self.state.bridges["muse"].refused:
                 found.append(Alert("muse:muse_wake_refused", "muse_wake_refused",
                                    agent.display_name, repeat_sec=REMIND_SEC))
+            if agent.id == "gemini" and gemini_signed_out(self.state):
+                found.append(Alert("gemini:gemini_signed_out", "gemini_signed_out",
+                                   agent.display_name, repeat_sec=REMIND_SEC))
             if agent.id == "muse" and (issue := quota_issue(self.state)):
                 reset = (self.state.bridges["muse"].quota or {}).get("reset") or 0
                 found.append(Alert(f"muse:{issue}:{int(reset)}", issue,
                                    agent.display_name, repeat_sec=REMIND_SEC))
 
         now = datetime.now(UTC)
+        steps = await delivery_steps(self.state)
         for task in await self.state.repository.list_tasks(status="pending", limit=100):
             age = now - utc(task.created_at)
             limit = AGENTS[task.to_agent].alert_after_sec
             if not timedelta(seconds=limit) <= age <= MAX_TASK_AGE:
                 continue
             events = task_events(task.id, await self.state.repository.events_for_window(task))
-            problem = exchange(task, events, now)["problem"]
+            problem = exchange(task, events, now, steps.get(task.id))["problem"]
             if problem:
                 subject = f"{names.get(task.to_agent, task.to_agent)}, message “{task.title[:80]}”"
                 found.append(Alert(f"task:{task.id}", problem, subject, task.id))

@@ -12,7 +12,9 @@ function times(root = document) {
     } else {
       const today = date.toDateString() === new Date().toDateString()
       const clock = {hour: '2-digit', minute: '2-digit'}
-      t.textContent = t.dataset.mode === 'short' && today ? date.toLocaleTimeString('en-GB', clock) :
+      t.textContent = t.dataset.mode === 'day' ?
+        date.toLocaleDateString('en-GB', {day: 'numeric', month: 'short', year: 'numeric'}) :
+        t.dataset.mode && today ? date.toLocaleTimeString('en-GB', clock) :
         date.toLocaleString('en-GB', {day: 'numeric', month: 'short', ...clock})
     }
     t.title = date.toLocaleString()
@@ -40,7 +42,7 @@ async function request(url, options = {}) {
   const response = await fetch(url, {...options, signal: AbortSignal.timeout(15000)})
   if (response.ok) return response
   throw new Error({401: 'Your session expired. Reload the page and sign in again.',
-    404: 'This exchange no longer exists.', 400: 'Check both agents and the message.'}[response.status] ||
+    404: 'This exchange no longer exists.', 409: 'This message is still open. Stop it first.', 400: 'Check both agents and the message.'}[response.status] ||
     'The server answered with error ' + response.status + '.')
 }
 
@@ -131,6 +133,12 @@ document.addEventListener('click', async event => {
   if (!button) return
   if (button.dataset.filter) { filter = button.dataset.filter; show() }
   if (button.dataset.agent) { agent = agent === button.dataset.agent ? '' : button.dataset.agent; show() }
+  if (button.dataset.stop) {
+    stopBox.dataset.id = button.dataset.stop
+    stopBox.querySelector('[role=alert]').textContent = ''
+    stopBox.showModal()
+  }
+  if (button.dataset.again) compose(button)
   if ('copy' in button.dataset) {
     const text = button.previousElementSibling
     try {
@@ -145,11 +153,45 @@ document.addEventListener('click', async event => {
 })
 $('reset').onclick = () => { filter = 'all'; agent = $('search').value = ''; show(); $('search').focus() }
 $('search').oninput = show
-$('new').onclick = () => dialog.showModal()
+
+// The same form writes a new message or sends an old one again, by the route it first took.
+const form = dialog.querySelector('form'), stopBox = $('stop-box'), intro = $('new-text').textContent
+function compose(again) {
+  const pair = form.querySelector('fieldset'), was = form.dataset.again || ''
+  const id = again?.dataset.again || ''
+  if (id || was) form.reset()
+  form.dataset.again = id
+  form.action = id ? '/ui/again/' + encodeURIComponent(id) : '/ui/dispatch'
+  pair.hidden = pair.disabled = Boolean(id)
+  $('new-title').textContent = id ? 'Send again' : 'New message'
+  $('new-text').textContent = id ? again.dataset.route +
+    '. The reply appears here, not in the original chat. Check first that the agent did not already do the work.' : intro
+  form.querySelector('[role=alert]').textContent = ''
+  if (id) {
+    form.elements.title.value = again.dataset.title
+    form.elements.instructions.value = document.querySelector('#exchange .from pre').textContent
+  }
+  dialog.showModal()
+}
+$('new').onclick = () => compose()
 $('close').onclick = () => dialog.close()
-dialog.querySelector('form').onsubmit = async event => {
+$('keep').onclick = () => stopBox.close()
+stopBox.querySelector('form').onsubmit = async event => {
   event.preventDefault()
-  const form = event.target, alert = form.querySelector('[role=alert]')
+  const send = stopBox.querySelector('.button')
+  send.disabled = true
+  try {
+    await request('/ui/stop/' + encodeURIComponent(stopBox.dataset.id), {method: 'POST'})
+    stopBox.close()
+    refresh()
+  } catch (error) {
+    stopBox.querySelector('[role=alert]').textContent = error.name === 'Error' ? error.message :
+      'No confirmation from the server. Check the list before trying again.'
+  } finally { send.disabled = false }
+}
+form.onsubmit = async event => {
+  event.preventDefault()
+  const alert = form.querySelector('[role=alert]')
   const send = form.querySelector('button:not([type])')
   alert.textContent = ''
   send.disabled = true

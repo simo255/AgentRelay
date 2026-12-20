@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from statistics import median
 from typing import Any
 
+from agentRelay import __version__
+from agentRelay.bridges import gemini_bridge, muse_direct
 from agentRelay.core.agents import AGENTS, GEMINI_NOT_STOPPED
 from agentRelay.core.apps import OTHER_APPS
+from agentRelay.core.router import STOPPED
 from agentRelay.core.schemas import AgentRead, AgentStatus, AgentSummary
 from agentRelay.mcp_server.events import is_current
 from agentRelay.ui.problems import AGENT_STATES, PROBLEMS, STATES
@@ -20,6 +23,19 @@ EXPIRY_WARNING_SEC = 7 * 86400
 FOLLOW_UPS = ("report on assignment", "downstream room requests have settled")
 # Chat apps other than OpenMausBot. They are not agents: nobody can send them a message.
 APPS = {app.id: app.name for app in OTHER_APPS.values()}
+# Reasons written by AgentRelay itself, and the problem each one is. None is not a problem.
+REASONS = {
+    GEMINI_NOT_STOPPED: None,
+    STOPPED: None,
+    gemini_bridge.BACKGROUND_REFUSED: None,
+    gemini_bridge.SIGNED_OUT: "gemini_signed_out",
+    gemini_bridge.NO_ANSWER: "approval_missed",
+    gemini_bridge.UNCERTAIN: "uncertain",
+    muse_direct.FAILURES[muse_direct.APPROVAL]: "approval_missed",
+    muse_direct.FAILURES[muse_direct.NO_CREDITS]: "muse_quota",
+    muse_direct.UNCERTAIN: "uncertain",
+    "Delivery uncertain after a restart": "uncertain",
+}
 
 
 def utc(value: datetime) -> datetime:
@@ -27,6 +43,8 @@ def utc(value: datetime) -> datetime:
 
 
 def failure(task: Any, total: float) -> str | None:
+    if task.error_message in REASONS:
+        return REASONS[task.error_message]
     reason = (task.error_message or "").lower()
     if "timeout" in reason or "timed out" in reason:
         return "timeout"
@@ -47,7 +65,38 @@ def task_events(task_id: str, events: list) -> list:
     )
 
 
-def exchange(task: Any, events: list, now: datetime) -> dict[str, Any]:
+async def delivery_steps(state: Any) -> dict[str, dict[str, Any]]:
+    """What AgentRelay still plans for each open message, from the saved deliveries."""
+    steps: dict[str, dict[str, Any]] = {}
+    for row in await state.repository.deliveries():
+        step = steps.setdefault(row.task_id, {})
+        if row.kind == "worker":
+            step["sent"] = bool(row.data_json.get("sent"))
+        else:
+            step[row.kind] = row
+    gemini, muse = state.router.gemini_direct, state.router.muse_direct
+    # Each worker sends one message at a time.
+    for worker, busy in ((gemini, gemini and gemini.slot.locked()), (muse, muse and muse.sent)):
+        for task_id in worker.jobs if busy else ():
+            if task_id in steps and not steps[task_id].get("sent"):
+                steps[task_id]["turn"] = True
+    return steps
+
+
+def next_step(step: dict[str, Any], state: Any) -> tuple[str, datetime] | None:
+    """The next thing AgentRelay does by itself for a message, and when."""
+    if row := step.get("wake"):
+        return "Next wake-up try", utc(row.due_at)
+    if row := step.get("reply"):
+        last = row.attempt + 1 >= len(state.router.reply_windows)
+        return "Closes without a reply" if last else "Next reminder", utc(row.due_at)
+    return None
+
+
+def exchange(
+    task: Any, events: list, now: datetime, step: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    step = step or {}
     start = utc(task.created_at)
     active = task.status not in {"completed", "failed"}
     end = now if active else utc(task.updated_at)
@@ -66,9 +115,12 @@ def exchange(task: Any, events: list, now: datetime) -> dict[str, Any]:
     else:
         # An agent that says what it is doing is not stuck.
         quiet = (now - utc(progress.created_at)).total_seconds() if progress else total
-        state = "read" if listed or progress or task.status == "in_progress" else (
-            "sent" if task.status == "dispatched" else "queued")
-        if push and not delivered and state != "read":
+        read = listed or progress or step.get("sent") or task.status == "in_progress"
+        state = ("read" if read else "turn" if step.get("turn")
+                 else "sent" if task.status == "dispatched" else "queued")
+        if state == "turn":
+            pass  # It waits for an earlier message, so nothing is wrong yet.
+        elif push and not delivered and state != "read":
             problem = "delivery"
         elif quiet >= SLOW_SEC:
             problem = ("mausbot_reply" if task.to_agent == "mausbot"
@@ -91,7 +143,9 @@ def exchange(task: Any, events: list, now: datetime) -> dict[str, Any]:
         "state": state, "problem": problem, "total": total,
         "phases": phases, "follow_up": any(x in task.instructions for x in FOLLOW_UPS),
         "events": events, "offset": offset,
-        "note": progress.payload_json["note"] if active and progress else None,
+        "note": (progress.payload_json["note"] if active and progress
+                 else task.error_message if state == "stopped" and task.error_message in REASONS
+                 else None),
     }
 
 
@@ -123,6 +177,12 @@ def subscription_issue(state: Any) -> str | None:
     return None
 
 
+def gemini_signed_out(state: Any) -> bool:
+    """Whether the direct wake-up of Gemini is set but needs a new sign-in."""
+    direct = state.router.gemini_direct
+    return bool(direct and direct.signed_out)
+
+
 def muse_watching(state: Any) -> bool:
     """Whether Muse is awake, or can be woken."""
     polled = getattr(state, "muse_polled_at", state.started_at)
@@ -140,6 +200,8 @@ def agent_status(agent: AgentRead, state: Any) -> AgentStatus:
     if agent.id == "mausbot" and (
         state.bridges["mausbot"].webhook_url or state.bridges["mausbot"].mcp_url
     ):
+        return "ready"
+    if agent.id == "gemini" and state.router.gemini_direct and not gemini_signed_out(state):
         return "ready"
     if not seen and not expiry:
         return "disconnected"
@@ -195,6 +257,8 @@ def agent_issue(agent_id: str, state: Any, has_traffic: bool) -> str | None:
     # Muse often sleeps, which must not hide a login about to expire.
     if login:
         return login
+    if agent_id == "gemini" and gemini_signed_out(state):
+        return "gemini_signed_out"
     if agent_id == "muse" and state.bridges["muse"].refused:
         return "muse_wake_refused"
     if agent_id == "muse" and (issue := quota_issue(state)):
@@ -214,7 +278,35 @@ def app_card(app_id: str, tasks: list, state: Any) -> dict[str, Any]:
         status = "active"
     agent = AgentSummary(id=app_id, display_name=APPS[app_id], connection_mode="local_hub",
                          status=status, last_seen_at=seen)
-    return {"agent": agent, "issue": None, "seen": status != "disconnected", "quota": None}
+    return {"agent": agent, "issue": None, "seen": status != "disconnected", "quota": None,
+            "last": seen, "typical": None, "login": None}
+
+
+def typical_reply(rows: list[dict]) -> float | None:
+    """Median time of the last 20 answered exchanges."""
+    times = [r["total"] for r in rows if r["state"] == "answered"][:20]
+    return median(times) if times else None
+
+
+def server_info(state: Any) -> list[tuple[str, str]]:
+    """What runs here, for the Help page."""
+    cfg = state.settings
+    apps = [name for key, name in {"mausbot": "OpenMausBot", **APPS}.items()
+            if getattr(state.alert_channels.get(key), "url" if key in APPS else "webhook_url", "")]
+    alerts = "On, sent to " + " and ".join(apps) if apps else "Off, no webhook address is set"
+    days = cfg.retention_days
+    return [
+        ("Version", __version__),
+        ("Running for", _age(time.monotonic() - state.started_at)),
+        ("Alerts", alerts if cfg.alerts_enabled else "Off, ALERTS_ENABLED is false"),
+        ("Messages kept", f"{days} days" if days else "Forever"),
+    ]
+
+
+def _age(seconds: float) -> str:
+    age = timedelta(seconds=seconds)
+    return f"{age.days} d {age.seconds // 3600} h" if age.days else (
+        f"{age.seconds // 3600} h {age.seconds % 3600 // 60} min")
 
 
 async def overview(state: Any) -> dict[str, Any]:
@@ -228,31 +320,41 @@ async def overview(state: Any) -> dict[str, Any]:
         for key in {data.get("task_id"), *data.get("ids", [])} - {None}:
             by_task.setdefault(key, []).append(event)
     now = datetime.now(UTC)
-    rows = [exchange(t, by_task.get(t.id, []), now) for t in tasks]
+    steps = await delivery_steps(state)
+    rows = [exchange(t, by_task.get(t.id, []), now, steps.get(t.id)) for t in tasks]
     traffic = {key for t in tasks for key in (t.sender, t.to_agent)}
 
     cards = []
     for agent in agents:
         bridge = state.bridges.get(agent.id)
         manager = getattr(bridge, "event_manager", None)
-        configured = any(getattr(bridge, key, None) for key in ("webhook_url", "mcp_url")) or bool(
+        configured = any(getattr(bridge, key, None) for key in (
+            "webhook_url", "mcp_url", "direct")) or bool(
             manager and (manager.event_webhook_url or manager.subscriptions))
         seen = agent.id in traffic or agent.last_seen_at or agent.pending_tasks or configured
         issue = agent_issue(agent.id, state, agent.id in traffic) if seen else None
         quota = quota_text(state.bridges["muse"].quota) if agent.id == "muse" else None
-        cards.append({"agent": agent, "issue": issue, "seen": bool(seen), "quota": quota})
+        replies = [r for r in rows if r["task"].to_agent == agent.id and r["state"] == "answered"]
+        # Replies carried by a direct worker were once not recorded as activity.
+        moments = [agent.last_seen_at, *(r["task"].updated_at for r in replies)]
+        last = max((utc(m) for m in moments if m), default=None)
+        expiry = login_issue(agent.id, state)[1]
+        cards.append({
+            "agent": agent, "issue": issue, "seen": bool(seen), "quota": quota,
+            "last": last, "typical": typical_reply(replies),
+            "login": datetime.fromtimestamp(expiry, UTC) if expiry else None,
+        })
     cards.extend(app_card(app_id, tasks, state) for app_id in APPS)
     cards.sort(key=lambda c: not c["seen"])
 
-    times = [r["total"] for r in rows if r["state"] == "answered"][:20]
     return {
         "rows": rows, "cards": cards,
         "names": {a.id: a.display_name for a in agents} | APPS, "apps": APPS,
-        "problems": PROBLEMS, "states": STATES, "gemini_not_stopped": GEMINI_NOT_STOPPED,
-        "agent_states": AGENT_STATES,
+        "problems": PROBLEMS, "states": STATES, "agent_states": AGENT_STATES,
         "active": sum(r["active"] for r in rows),
         "broken": sum(bool(r["problem"]) for r in rows),
-        "median": median(times) if times else None, "sample": len(times),
+        "median": typical_reply(rows),
+        "sample": min(20, sum(r["state"] == "answered" for r in rows)),
     }
 
 
@@ -264,8 +366,10 @@ async def detail(state: Any, task: Any) -> dict[str, Any]:
         if event.event_type == "bots_asked":
             for bot in event.payload_json.get("bots", []):
                 consulted[bot.get("assignment_id") or bot.get("name")] = bot
+    step = (await delivery_steps(state)).get(task.id, {})
     return {
-        "x": exchange(task, events, datetime.now(UTC)), "consulted": list(consulted.values()),
+        "x": exchange(task, events, datetime.now(UTC), step),
+        "next": next_step(step, state), "consulted": list(consulted.values()),
         "names": {a.id: a.display_name for a in agents} | APPS,
-        "problems": PROBLEMS, "states": STATES, "gemini_not_stopped": GEMINI_NOT_STOPPED,
+        "problems": PROBLEMS, "states": STATES,
     }

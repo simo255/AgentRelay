@@ -4,6 +4,7 @@
 {% macro stamp(dt, mode='') %}<time datetime="{{ dt|iso }}" data-mode="{{ mode }}">{{ dt.strftime('%b %d, %H:%M') }} UTC</time>{% endmacro %}
 {% macro state(key, states) %}<span class="state {{ key }}">{{ states[key][0] }}</span>{% endmacro %}
 {% macro heading(t, follow_up) %}{{ 'Result from other bots' if follow_up else t.title }}{% endmacro %}
+{% macro setup(agent) %}<a href="#setup/{{ agent if agent in ['dots','muse','gemini','openbot'] else 'openmausbot' }}">Open the setup steps</a>{% endmacro %}
 {% macro fix(p) %}
 <p>{{ p.what }}</p>
 <p><b>Why.</b> {{ p.why }}</p>

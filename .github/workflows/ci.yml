@@ -28,7 +28,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: sed "s/change-me[a-z-]*/$(openssl rand -hex 24)/" .env.example > .env
+      # Port 443 can be taken on GitHub's machines.
+      - run: |
+          cat > docker-compose.override.yml <<'YAML'
+          services:
+            caddy:
+              ports: !override ["8443:443"]
+          YAML
       - run: RELAY_DOMAIN=localhost docker compose --profile caddy up -d --build
-      - run: curl -fsSk --retry 30 --retry-delay 2 --retry-all-errors https://localhost/health
+      - run: curl -fsSk --retry 30 --retry-delay 2 --retry-all-errors https://localhost:8443/health
       - if: failure()
         run: docker compose --profile caddy logs

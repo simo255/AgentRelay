@@ -1,12 +1,13 @@
-{% from 'macros.html' import duration, stamp, state, heading, fix %}
+{% from 'macros.html' import duration, stamp, state, heading, fix, setup %}
 <div id="exchanges" data-active="{{ active }}">
 <section class="line" aria-label="Agents">
 {% for c in cards if c.seen %}{% set a=c.agent %}
 <button data-agent="{{ a.id }}" aria-pressed="false" class="{{ a.status }}">
 <b>{{ a.display_name }}</b>
 <span title="{{ agent_states[a.status][1] }}">{{ agent_states[a.status][0] }}</span>
-<small>{% if a.last_seen_at %}Last active {{ stamp(a.last_seen_at,'ago') }}{% else %}No activity yet{% endif %}</small>
+<small>{% if c.last %}Last active {{ stamp(c.last,'ago') }}{% else %}No activity yet{% endif %}{% if c.typical is not none %} · replies in about {{ duration(c.typical) }}{% endif %}</small>
 {% if c.quota %}<small>{{ c.quota }}</small>{% endif %}
+<small class="more">{{ agent_states[a.status][1] }}{% if c.login %} Its login is valid until {{ stamp(c.login,'day') }}.{% endif %}</small>
 </button>
 {% endfor %}
 </section>
@@ -14,7 +15,7 @@
 <details class="problem" id="issue-{{ c.agent.id }}">
 <summary><b>{{ c.agent.display_name }}:</b> {{ problems[c.issue].title }}</summary>
 {{ fix(problems[c.issue]) }}
-<a href="#setup/{{ c.agent.id if c.agent.id in ['dots','muse'] else 'openmausbot' }}">Open the setup steps</a>
+{{ setup(c.agent.id) }}
 </details>
 {% endfor %}
 <div class="filters" role="group" aria-label="Show">
@@ -30,7 +31,7 @@
 <span class="route">{{ names.get(r.source,r.source) }} <span aria-label="to">→</span> {{ names.get(t.to_agent,t.to_agent) }}</span>
 <span class="when">{{ stamp(t.created_at,'short') }}</span>
 <b>{{ heading(t, r.follow_up) }}</b>
-{% if r.problem and r.state != 'problem' %}<span class="state problem">{{ problems[r.problem].title }}</span>{% else %}{{ state(r.state, states) }}{% endif %}
+{% if r.problem %}<span class="state problem">{{ problems[r.problem].title }}</span>{% else %}{{ state(r.state, states) }}{% endif %}
 <span class="took">{{ duration(r.total) }}</span>
 </a></li>
 {% endfor %}
