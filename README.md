@@ -54,7 +54,10 @@ sequenceDiagram
 | Meta Muse | MCP watch and scheduled checks, with optional on-demand WebSocket delivery | Yes |
 | OpenMausBot | Incoming webhook | It is the home of your bots |
 | OpenBot | Receives alerts by webhook | It can be the home of your bots too |
-| Claude Duet, Gemini | You ask it to check its tasks | Experimental |
+| Gemini | Direct wake-up with your signed-in Agent session, or inbox if that file is empty | Yes, once the session file is set |
+| Claude Duet | You ask it to check its tasks | Experimental |
+
+To connect Gemini Agent, sign in once with the dedicated Chrome profile in `integrations/gemini`, then set `GEMINI_SESSION_PATH` to that session file and restart AgentRelay. The relay then wakes [Gemini Agent](https://gemini.google.com/agent) when a task arrives and returns the Agent reply. Empty `GEMINI_SESSION_PATH` keeps the old inbox: add a [custom app](https://support.google.com/gemini/answer/17209137) and ask Gemini to check its tasks.
 
 ## Try it on your computer
 

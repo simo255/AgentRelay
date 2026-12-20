@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     # OpenMausBot
     zoudot_bot_id: str = ""
     muse_bot_id: str = ""
+    gemini_bot_id: str = ""
     zoudot_socket: str = ""
     mausbot_mcp_url: str = ""
     mausbot_webhook_url: str = ""
@@ -50,6 +51,8 @@ class Settings(BaseSettings):
     muse_session_path: str = ""
     muse_browser_venv: str = ""
     muse_ws_bundle: str = ""
+    # Gemini Agent: file with the dedicated Google web session. Empty keeps the inbox.
+    gemini_session_path: str = ""
 
     # OpenAI Dots
     dots_mcp_events_enabled: bool = True

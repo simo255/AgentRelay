@@ -40,3 +40,4 @@ acp_sessions_*.json
 cookies.txt
 cookies.json
 node_modules/
+.agentrelay-gemini/

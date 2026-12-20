@@ -18,7 +18,8 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from agentRelay.acp.roster import BOT_ID_SETTINGS, RosterBroker
 from agentRelay.auth import current_principal
-from agentRelay.bridges.dots_bridge import PROGRESS_RULE, reply_route
+from agentRelay.bridges.dots_bridge import PROGRESS_RULE, reply_route, submit_route
+from agentRelay.core.clean import is_teammate
 from agentRelay.core.router import AgentRouter, TaskRevised
 from agentRelay.mcp_server.events import MCPEventManager
 
@@ -82,6 +83,11 @@ def create_mcp_server(router: AgentRouter, roster: RosterBroker | None = None) -
         ),
     )
 
+    def answers_in_chat(task_id: str) -> bool:
+        """True when AgentRelay forwards the agent's own text, so it must not call task_submit."""
+        workers = (router.gemini_direct, router.muse_direct)
+        return any(worker and task_id in worker.jobs for worker in workers)
+
     @mcp.tool()
     @readable_errors
     async def task_assign(
@@ -144,7 +150,12 @@ def create_mcp_server(router: AgentRouter, roster: RosterBroker | None = None) -
             task = item["task"]
             if task["id"] in ids:
                 item["progress_required"] = PROGRESS_RULE
-            if task["id"] in ids and (ctx := roster.context(task["id"])):
+            if (
+                task["id"] in ids and task["from_agent"] == "openbot"
+                and is_teammate(task["instructions"])
+            ):
+                item["reply_required"] = submit_route(task["id"], task["to_agent"])
+            elif task["id"] in ids and (ctx := roster.context(task["id"])):
                 item["mausbot"] = ctx
                 item["reply_required"] = reply_route(
                     ctx["scope"], task["to_agent"], task["from_agent"]
@@ -173,7 +184,7 @@ def create_mcp_server(router: AgentRouter, roster: RosterBroker | None = None) -
         return {
             **data,
             "task_id": task_id,
-            "next_action": (
+            "next_action": "Continue, then answer in this chat." if answers_in_chat(task_id) else (
                 "The original conversation is still waiting. "
                 f"Call task_submit NOW with this task_id, agent_id='{agent}' and result "
                 "containing your final answer in the user's language. "
@@ -232,6 +243,7 @@ def create_mcp_server(router: AgentRouter, roster: RosterBroker | None = None) -
         data = await roster.coordinate(task_id, turn_id, args)
         agent = current_principal.get().agent_id
         sent = any(r["outcome"] != "failed" for r in data.get("receipts", []))
+        in_chat = answers_in_chat(task_id)
         if sent:
             await router.repository.log_event(
                 event_type="bots_asked",
@@ -248,6 +260,10 @@ def create_mcp_server(router: AgentRouter, roster: RosterBroker | None = None) -
             **data,
             "task_id": task_id,
             "next_action": (
+                "Sent. Say in this chat who you asked. The answer arrives later as a new message."
+                if sent
+                else "Nothing was delivered. Say why in this chat."
+            ) if in_chat else (
                 "Sent. Do not send it again and do not wait. Call task_submit NOW with this "
                 f"task_id, agent_id='{agent}' and a short note in the user's language saying who "
                 "you asked. The user's app starts a new task in this thread with the result."
@@ -279,7 +295,8 @@ def create_mcp_server(router: AgentRouter, roster: RosterBroker | None = None) -
         return {
             **data,
             "task_id": task_id,
-            "next_action": "Answer the user with task_submit for this task_id.",
+            "next_action": "Answer in this chat." if answers_in_chat(task_id)
+            else "Answer the user with task_submit for this task_id.",
         }
 
     @mcp.tool()
@@ -373,6 +390,8 @@ def build_streamable_http_app(mcp: MCPServer) -> Any:
     return mcp.streamable_http_app(
         streamable_http_path="/",
         json_response=True,
+        # No tool needs a session. Gemini keeps using an old one after a restart and then fails.
+        stateless_http=True,
         transport_security=transport_security,
     )
 

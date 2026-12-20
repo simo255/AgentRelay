@@ -305,6 +305,7 @@ class MCPEventManager:
         title: str,
         instructions: str,
         from_agent: str = "hub",
+        reminder: bool = False,
     ) -> bool:
         """Emit a task wake-up event to active subscribers, static webhook, or MCP subscriptions.
 
@@ -351,6 +352,9 @@ class MCPEventManager:
         if matching:
             # Same ID on every attempt, so a receiver can ignore one it already got.
             event_id = f"evt_{task_id.replace('-', '')}"
+            # A reminder is a new event about the same task, not a transport retry.
+            if reminder:
+                event_id = f"evt_{secrets.token_hex(16)}"
             now_iso = (
                 datetime.now(UTC)
                 .replace(microsecond=0)

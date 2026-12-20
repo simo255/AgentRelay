@@ -2,7 +2,8 @@
 
 The text below describes ZouDot. Muse works the same way through its own bot, set with
 `MUSE_BOT_ID` and a provider using `--target muse`. Both share `ZOUDOT_SOCKET`. Each agent
-can only use turns of its own bot.
+can only use turns of its own bot. Gemini Agent too, with `GEMINI_BOT_ID`, `--target gemini` and the direct
+wake-up (`GEMINI_SESSION_PATH`).
 
 Run a single AgentRelay server and the ACP gateway under the same trusted Linux account.
 Set both values in the service environment and the gateway's --env-file.

@@ -8,6 +8,8 @@ import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from agentRelay.bridges.dots_bridge import DotsBridge
+from agentRelay.core.clean import clean_message, clean_title
 from agentRelay.core.event_bus import EventBus
 from agentRelay.core.schemas import (
     AgentRead,
@@ -86,9 +88,13 @@ class AgentRouter:
         self.bridges: dict[str, BaseAgentBridge] = bridges or {}
         self._task_locks: dict[str, asyncio.Lock] = {}
         self.wake_retry_delays = WAKE_RETRY_DELAYS
+        # Two reminders, then a final response window. Inbox polls never reset it.
+        self.dots_reply_windows = (60.0, 120.0, 180.0)
+        self._reply_jobs: dict[str, asyncio.Task[None]] = {}
         self._unread_retries: set[str] = set()
         self._retry_jobs: set[asyncio.Task[None]] = set()
         self.muse_direct = None
+        self.gemini_direct = None
         # Set by the application, which knows the logins and wake-up signals.
         self.agent_status: Callable[[AgentRead], AgentStatus] = lambda _: "asleep"
 
@@ -173,6 +179,9 @@ class AgentRouter:
         if not app:
             await self._mark_seen(from_agent, caller_principal)
 
+        if from_agent == "mausbot" and not notify_origin:
+            original, instructions = instructions, clean_message(instructions)
+            title = clean_title(title, original, instructions)
         task = await self.repository.create_task(
             from_agent=from_agent,
             to_agent=to_agent,
@@ -243,11 +252,65 @@ class AgentRouter:
         finally:
             self._unread_retries.discard(task_id)
 
+    def _watch_if_pending(self, task: TaskRead, sent: int = 0) -> None:
+        bridge = self.bridges.get(task.to_agent)
+        if (
+            isinstance(bridge, DotsBridge) and bridge.retry_wake
+            and task.status in {"queued", "dispatched", "in_progress"}
+            and task.id not in self._reply_jobs
+        ):
+            self._reply_jobs[task.id] = asyncio.create_task(
+                self._watch_dots_reply(task.id, bridge, sent)
+            )
+
+    async def restore_dots_watches(self) -> None:
+        """Resume previously read chats without reissuing spent reminders."""
+        for task in await self.repository.list_tasks(agent_id="dots", status="pending"):
+            events = await self.repository.events_for_window(task)
+            if any(e.event_type == "mcp_listed" and e.source_agent == "dots"
+                   and task.id in e.payload_json.get("ids", []) for e in events):
+                sent = sum(e.event_type == "dots_reminder"
+                           and e.payload_json.get("task_id") == task.id for e in events)
+                self._watch_if_pending(task, sent)
+
+    async def _watch_dots_reply(self, task_id: str, bridge: DotsBridge, sent: int) -> None:
+        try:
+            seen = 0
+            windows = self.dots_reply_windows
+            for index in range(min(sent, len(windows) - 1), len(windows)):
+                while True:
+                    notes = await self.wait_for_progress(task_id, seen, windows[index])
+                    task = await self.repository.get_task(task_id)
+                    if task is None or task.status in {"completed", "failed"}:
+                        return
+                    if len(notes) == seen:
+                        break
+                    # New progress restarts this window without replenishing retries.
+                    seen = len(notes)
+                if index == len(windows) - 1:
+                    await self.cancel_task(task_id, "Dots did not respond after reminders")
+                    return
+                try:
+                    delivered = await bridge.remind(task)
+                except Exception:
+                    logger.exception("Dots reminder failed for %s", task_id)
+                    delivered = False
+                await self.repository.log_event(
+                    event_type="dots_reminder", source_agent="hub", target_agent="dots",
+                    payload_json={"task_id": task_id, "attempt": index + 1, "delivered": delivered},
+                )
+        except Exception:
+            logger.exception("Dots reply monitor failed for %s", task_id)
+        finally:
+            self._reply_jobs.pop(task_id, None)
+
     async def close(self) -> None:
         """Stop pending wake-up retries."""
         if self.muse_direct:
             await self.muse_direct.close()
-        jobs = list(self._retry_jobs)
+        if self.gemini_direct:
+            await self.gemini_direct.close()
+        jobs = [*self._retry_jobs, *self._reply_jobs.values()]
         for job in jobs:
             job.cancel()
         await asyncio.gather(*jobs, return_exceptions=True)
@@ -301,6 +364,8 @@ class AgentRouter:
         else:
             tasks = await self.repository.list_tasks(agent_id=agent_id, status=status)
             self._unread_retries.difference_update(task.id for task in tasks)
+            for task in tasks:
+                self._watch_if_pending(task)
         return [{"task": task.model_dump(mode="json")} for task in tasks]
 
     async def steer_task(self, task_id: str, text: str) -> bool:
@@ -459,6 +524,10 @@ class AgentRouter:
                 # The worker closes its own task. Only an outside cancel must stop Muse.
                 if job is not asyncio.current_task():
                     self.muse_direct.cancel(task_id)
+            if self.gemini_direct and updated.to_agent == "gemini":
+                job = self.gemini_direct.jobs.get(task_id)
+                if job is not asyncio.current_task():
+                    self.gemini_direct.cancel(task_id)
         await self._emit(
             event_type="task_completed",
             source_agent=updated.to_agent,

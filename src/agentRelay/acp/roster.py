@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 OPENBOT = "openbot"
 DENIED = "No matching live OpenMausBot turn"
 # Agents that may use native tools, each through its own dedicated bot.
-BOT_ID_SETTINGS = {"dots": "ZOUDOT_BOT_ID", "muse": "MUSE_BOT_ID"}
+BOT_ID_SETTINGS = {"dots": "ZOUDOT_BOT_ID", "muse": "MUSE_BOT_ID", "gemini": "GEMINI_BOT_ID"}
 UNCERTAIN = (
     "The delegation may already have been sent. Do NOT send it again. Tell the user to check "
     "OpenMausBot for it."
@@ -127,6 +127,15 @@ class Channel:
             not self.writer.is_closing()
             and not self.reader.at_eof()
             and self.binding.deadline > time.monotonic()
+        )
+
+    def delegated(self) -> bool:
+        """True once a message has reached at least one other bot in this turn."""
+        return any(
+            key.startswith("coordinate:") and call.done() and not call.cancelled()
+            and not call.exception()
+            and any(r["outcome"] != "failed" for r in call.result().get("receipts", []))
+            for key, call in self.calls.items()
         )
 
 

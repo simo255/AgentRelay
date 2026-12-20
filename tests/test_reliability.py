@@ -187,3 +187,50 @@ async def test_refused_wait_closes_the_task(tmp_path, monkeypatch) -> None:
     sent, paths = await _ask(lambda _: httpx.Response(401), 5, tmp_path, monkeypatch)
     assert sent[-1]["error"]["code"] == -32603
     assert paths[-1].endswith("/cancel")
+
+
+async def test_read_dots_reminders_bounded_across_restart(app_instance, monkeypatch):
+    router = app_instance.state.router
+    task, _ = await router.assign_task("mausbot", "dots", "t", "i", wake_target=False)
+    remind = AsyncMock(side_effect=[TimeoutError(), True])
+    monkeypatch.setattr(router.bridges["dots"], "remind", remind)
+    router.dots_reply_windows = (0.01, 60, 60)
+    await router.list_tasks_for_agent("dots", "sent")
+    assert not router._reply_jobs
+    await router.list_tasks_for_agent("dots")
+    job = router._reply_jobs[task.id]
+    await router.list_tasks_for_agent("dots")
+    assert router._reply_jobs[task.id] is job
+    await router.repository.log_event(event_type="mcp_listed", source_agent="dots",
+                                      payload_json={"ids": [task.id]})
+    for _ in range(100):
+        if any(e.event_type == "dots_reminder" for e in await router.repository.list_events()):
+            break
+        await asyncio.sleep(0.01)
+    assert remind.await_count == 1
+    await router.close()
+    router.dots_reply_windows = (60, 0.01, 0.01)
+    await router.restore_dots_watches()
+    await asyncio.wait_for(router._reply_jobs[task.id], 3)
+    assert [call.args[0].id for call in remind.await_args_list] == [task.id, task.id]
+    assert (await router.repository.get_task(task.id)).status == "failed"
+
+
+@pytest.mark.parametrize("stop", ["reply", "cancel"])
+async def test_dots_progress_defers_reminder_then_close(app_instance, monkeypatch, stop):
+    router = app_instance.state.router
+    task, _ = await router.assign_task("mausbot", "dots", "t", "i", wake_target=False)
+    remind = AsyncMock()
+    monkeypatch.setattr(router.bridges["dots"], "remind", remind)
+    router.dots_reply_windows = (0.5, 1, 1)
+    await router.list_tasks_for_agent("dots")
+    job = router._reply_jobs[task.id]
+    await asyncio.sleep(0.25)
+    await router.report_progress(task.id, "dots", "Checking")
+    await asyncio.sleep(0.32)
+    if stop == "reply":
+        await router.submit_task(task.id, "dots", "done")
+    else:
+        await router.cancel_task(task.id)
+    await asyncio.wait_for(job, 2)
+    remind.assert_not_awaited()

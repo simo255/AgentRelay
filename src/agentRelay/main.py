@@ -26,6 +26,7 @@ from agentRelay.auth import (
     require_ui_auth,
 )
 from agentRelay.bridges.dots_bridge import DotsBridge
+from agentRelay.bridges.gemini_bridge import GeminiBridge
 from agentRelay.bridges.inbox_bridge import InboxBridge
 from agentRelay.bridges.mausbot_bridge import MausBotBridge
 from agentRelay.bridges.muse_bridge import MuseBridge
@@ -99,7 +100,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             mcp_events_enabled=cfg.dots_mcp_events_enabled,
         ),
         "duet": InboxBridge("duet"),
-        "gemini": InboxBridge("gemini"),
+        "gemini": GeminiBridge(cfg.gemini_session_path),
         "muse": MuseBridge(cfg.muse_session_path, cfg.muse_browser_venv),
         "mausbot": MausBotBridge(
             webhook_url=cfg.mausbot_webhook_url,
@@ -116,9 +117,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     files = FileStore(cfg.files_path, cfg.hub_base_url)
     roster = RosterBroker(
-        agent_router, {"dots": cfg.zoudot_bot_id, "muse": cfg.muse_bot_id}
+        agent_router,
+        {"dots": cfg.zoudot_bot_id, "muse": cfg.muse_bot_id, "gemini": cfg.gemini_bot_id},
     )
     bridges["dots"].live_scope = roster.live_scope
+    bridges["gemini"].bind(agent_router, roster)
     if cfg.muse_ws_bundle and cfg.muse_session_path:
         from agentRelay.bridges.muse_direct import MuseDirect
         agent_router.muse_direct = MuseDirect(
@@ -141,6 +144,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 agent_router.muse_direct.on_approval = monitor.approval_needed
         async with mcp_bundle.server.session_manager.run(), roster.listen(cfg.zoudot_socket):
             try:
+                await agent_router.restore_dots_watches()
                 yield
             finally:
                 for job in jobs:
@@ -148,6 +152,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await asyncio.gather(*jobs, return_exceptions=True)
                 await agent_router.close()
                 await bridges["muse"].close()
+                await bridges["gemini"].close()
                 await engine.dispose()
 
     app = FastAPI(

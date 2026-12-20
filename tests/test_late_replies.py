@@ -81,7 +81,7 @@ async def test_agents_can_read_errors(client, tool, args, message):
         "protocolVersion": "2025-06-18", "capabilities": {},
         "clientInfo": {"name": "test", "version": "1"},
     })
-    headers["Mcp-Session-Id"] = opened.headers["mcp-session-id"]
+    assert "mcp-session-id" not in opened.headers  # Nothing to lose when the relay restarts.
     result = (await rpc("tools/call", {"name": tool, "arguments": args})).json()["result"]
     assert result["isError"] is True
     assert message in result["content"][0]["text"]

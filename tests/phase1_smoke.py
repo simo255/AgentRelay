@@ -63,7 +63,7 @@ async def smoke(agent):
                     },
                 },
             )
-            headers["mcp-session-id"] = init.headers["mcp-session-id"]
+            headers.update({k: v for k, v in init.headers.items() if k == "mcp-session-id"})
             await client.post(
                 "/mcp",
                 headers=headers,

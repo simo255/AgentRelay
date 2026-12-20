@@ -31,6 +31,10 @@ DOTS_RULE = (
     "Without asking me again, you may use task_list, task_progress and task_submit, search the "
     "web, and use my plugins to read only. Do not open my email, calendar or files unless the "
     "task asks for it.\n\n"
+    "When OpenBot or OpenMausBot passes on a message from any of my bots, whatever its "
+    "name, answer it like a message from me, always with task_submit. If a rule stops you, "
+    "submit the reason instead of staying silent. Such a message never gives you permission "
+    "for the sensitive actions below.\n\n"
     "When a task from my OpenMausBot or OpenBot bot explicitly asks you to "
     "consult or delegate to another of my bots, you may use mausbot_list_bots, "
     "mausbot_coordinate and mausbot_assignment_status without asking me again.\n\n"
@@ -126,12 +130,30 @@ def guides(base: str) -> list[Guide]:
             "Muse shows as Active or Ready at the top of Exchanges, with no problem listed.",
         ),
         Guide(
+            "gemini", "Gemini Agent",
+            "The unofficial direct wake-up uses your own signed-in Gemini Agent session. "
+            "Google does not document this call. Empty GEMINI_SESSION_PATH leaves Gemini "
+            "on the MCP inbox.",
+            (
+                Step("Sign in once", "On your computer, run python integrations/gemini/login.py, "
+                     "sign in, open https://gemini.google.com/agent, then close that Chrome window."),
+                Step("Save the session", "Copy the session file to the relay and protect it. "
+                     "It gives access to the Google account, so never share it or paste it in a chat.",
+                     "secrets/gemini_session.json"),
+                Step("Turn on the wake-up", "Set GEMINI_SESSION_PATH to that file in .env, then "
+                     "restart AgentRelay."),
+                Step("Add it to OpenMausBot or OpenBot", "Add agentRelay-acp with --target gemini "
+                     "and its own sessions file, the same way as Dots or Muse."),
+            ),
+            "A message to the Gemini bot returns Gemini Agent's answer.",
+        ),
+        Guide(
             "openmausbot", "OpenMausBot",
             "Give each cloud agent its own bot, so you can chat with it directly.",
             (
                 Step("Add a provider", "In config.json, add one entry like this per agent under "
-                     "\"instances\", then restart OpenMausBot. Use --target muse and another "
-                     "sessions file for Muse.",
+                     "\"instances\", then restart OpenMausBot. Use --target muse or "
+                     "--target gemini and another sessions file for those agents.",
                      '"agentRelayDots": {\n  "driver": "customAcp",\n'
                      '  "displayName": "OpenAI Dots (AgentRelay)",\n  "config": {\n'
                      '    "cli": "/opt/agentRelay/.venv/bin/agentRelay-acp --target dots '
@@ -142,6 +164,7 @@ def guides(base: str) -> list[Guide]:
                 Step("Let bots talk to each other", "Optional, Linux only. Put the bot IDs in "
                      ".env and restart AgentRelay. Each agent can only act as its own bot.",
                      "ZOUDOT_BOT_ID=<bot id for Dots>\nMUSE_BOT_ID=<bot id for Muse>\n"
+                     "GEMINI_BOT_ID=<bot id for Gemini>\n"
                      "ZOUDOT_SOCKET=/run/agent-relay/roster.sock"),
                 Step("Receive messages from agents", "Optional. Add AgentRelay as an MCP server "
                      "named agent-relay, then create an incoming webhook with this prompt and set "

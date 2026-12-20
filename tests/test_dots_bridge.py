@@ -249,3 +249,38 @@ async def test_mcp_event_auto_prunes_404_subscription(tmp_path, monkeypatch) -> 
     reloaded = MCPEventManager(subscriptions_path=str(subs_file))
     assert "sub_dead" not in reloaded.subscriptions
     assert "sub_ok" in reloaded.subscriptions
+
+
+async def test_dots_reminders_use_new_signed_events_for_same_task(monkeypatch):
+    import base64
+    import json
+
+    from agentRelay.mcp_server.events import MCPEventSubscription, sign_standard_webhook
+
+    manager = MCPEventManager()
+    secret = "whsec_" + base64.b64encode(b"signing-key").decode()
+    manager.subscriptions["s"] = MCPEventSubscription(
+        subscription_id="s", event_name="task.assigned", to_agent="dots",
+        url="https://example.org/hook", secret=secret, refresh_before="2099-01-01T00:00:00Z",
+    )
+    task = _sample_task()
+    ids = []
+
+    async def post(self, url, *, content, headers):
+        body = json.loads(content)
+        assert body["data"]["task_id"] == task.id
+        assert headers["webhook-id"] == body["eventId"]
+        assert headers["webhook-signature"] == sign_standard_webhook(
+            secret, body["eventId"], headers["webhook-timestamp"], content
+        )
+        ids.append(body["eventId"])
+        return httpx.Response(200)
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    bridge = DotsBridge(manager)
+    assert (await bridge.wake(task)).delivered
+    assert (await bridge.wake(task)).delivered
+    assert await bridge.remind(task)
+    assert await bridge.remind(task)
+    assert ids[0] == ids[1]
+    assert len(set(ids)) == 3

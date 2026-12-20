@@ -108,7 +108,7 @@ class ACPSessionStore:
                 disk = {}
                 if self._path.exists():
                     data = json.loads(self._path.read_text(encoding="utf-8"))
-                    disk = {row["session_id"]: row for row in data["sessions"]}
+                    disk = {row["session_id"]: row for row in data.get("sessions", [])}
                 current = {k: asdict(v) for k, v in self.sessions.items()}
                 for sid, row in current.items():
                     if self._saved.get(sid) != row:

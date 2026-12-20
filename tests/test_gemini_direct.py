@@ -1,0 +1,75 @@
+from pathlib import Path
+
+from agentRelay.bridges.gemini_transport import Rejected, parse
+from agentRelay.config import Settings
+from agentRelay.main import create_app
+
+
+def _frame(text="OK", phase="COMPLETED", cid="agent-thread", final=True):
+    return {
+        "data": {
+            "generate": {
+                "phase": phase,
+                "conversationId": cid,
+                "turn": {
+                    "response": {
+                        "finalResponse": final,
+                        "selectedResponseId": "b",
+                        "modelResponses": [{"responseId": "b", "textResponse": {"text": text}}],
+                    }
+                },
+            }
+        }
+    }
+
+
+def test_parse_ignores_intermediate_final_response():
+    raw = (
+        __import__("json").dumps(_frame("Checking example.com now.", phase="RUNNING"))
+        + "\n"
+        + __import__("json").dumps(_frame("Example Domain"))
+    )
+    cid, text = parse(raw.encode(), "turn", "agent-thread")
+    assert cid == "agent-thread" and text == "Example Domain"
+
+
+def test_parse_rejects_running_only():
+    try:
+        parse(__import__("json").dumps(_frame("Checking", phase="RUNNING")).encode(), "turn", "")
+    except Rejected:
+        return
+    raise AssertionError("running turn accepted")
+
+
+async def test_gemini_without_session_stays_in_inbox(app_instance):
+    router = app_instance.state.router
+    task, result = await router.assign_task("mausbot", "gemini", "Hi", "Answer")
+    assert result.delivery_method == "mcp_inbox" and task.status == "queued"
+
+
+async def test_gemini_direct_submits_agent_reply(tmp_path, monkeypatch):
+    session = tmp_path / "gemini_session.json"
+    session.write_text("{}", encoding="utf-8")
+    settings = Settings(
+        hub_base_url="http://testserver",
+        hub_api_token="test-secret-token",
+        hub_oauth_admin_password="test-admin-password",
+        ui_username="test-ui-user",
+        oauth_state_path=str(tmp_path / "oauth_state.json"),
+        files_path=str(tmp_path / "files"),
+        database_url=f"sqlite+aiosqlite:///{(tmp_path / 'db.sqlite').as_posix()}",
+        mcp_subscriptions_path=str(tmp_path / "mcp_subscriptions.json"),
+        gemini_session_path=str(session),
+        mausbot_webhook_url="",
+        muse_session_path="",
+        muse_ws_bundle="",
+    )
+    app = create_app(settings)
+    async with app.router.lifespan_context(app):
+        bridge = app.state.router.bridges["gemini"]
+        monkeypatch.setattr(bridge.direct, "_deliver", lambda prompt: "Agent OK")
+        task, result = await app.state.router.assign_task("mausbot", "gemini", "Hi", "Say OK")
+        assert result.delivery_method == "gemini_direct"
+        done = await app.state.router.wait_for_task(task.id, timeout_sec=5)
+        assert done.status == "completed" and done.result == "Agent OK"
+        assert Path(session).is_file()
