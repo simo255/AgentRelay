@@ -65,7 +65,9 @@ start a fresh ACP process before testing channel assignments.
   from that turn. It checks the source with `channel_history` and filters reachable agents
   to other channel members. If OpenBot omits the member list on a resumed turn, the gateway
   uses `list_channels` for that channel. History text is never returned by the roster tool.
-- `mausbot_coordinate` calls `channel_assign` once per selected member. OpenBot retains
+- `mausbot_coordinate` calls `channel_assign` once per selected member. OpenBot posts the task as
+  a message from the delegating agent. Notes for the recipient only (opinion only, correction,
+  done when) go in the assignment's expected result, which OpenBot does not show in the chat. OpenBot retains
   ownership and permission checks. The original agent stays responsible for the final reply.
   Each accepted subtask has a separate ID. Check individual receipts before claiming success.
   Failed channel operations never fall back to private messages or transfer ownership.

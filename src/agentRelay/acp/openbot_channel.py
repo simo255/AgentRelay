@@ -235,6 +235,17 @@ def compact(prompt: str, session: ACPSession, app: str) -> str | None:
     return f"{header}\n{body.strip()}"
 
 
+def expected_result(args: dict) -> str:
+    """Notes for the recipient only: OpenBot posts the task in the chat, not the expected result."""
+    parts = []
+    if args.get("consult"):
+        parts.append("Only give your opinion. Do not take any action.")
+    if args.get("rework"):
+        parts.append("This is a correction of work you already finished.")
+    parts.append(args.get("done_when") or "Report your findings in this channel.")
+    return " ".join(parts)
+
+
 def _id(value: object) -> str:
     if not isinstance(value, str) or not value.strip() or len(value) > 128:
         raise ValueError("Invalid OpenBot channel identifier")
@@ -324,7 +335,7 @@ class ChannelAssignment:
             ok, raw = await call("channel_assign", {
                 "recipientAgentId": bot,
                 "task": message,
-                "expectedResult": args.get("done_when") or "Report your findings in this channel.",
+                "expectedResult": expected_result(args),
                 "sourceMessageIds": [self.source],
             })
             try:

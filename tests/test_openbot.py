@@ -25,7 +25,7 @@ from websockets.exceptions import InvalidStatus
 from agentRelay.acp.apps import message_text, prompt_for_agent
 from agentRelay.acp.gateway import ACPGateway
 from agentRelay.acp.openbot import OpenBot
-from agentRelay.acp.openbot_channel import ChannelAssignment, routing_reply
+from agentRelay.acp.openbot_channel import ChannelAssignment, expected_result, routing_reply
 from agentRelay.acp.sessions import ACPSession, ACPSessionStore
 from agentRelay.alerts import AlertMonitor
 from agentRelay.auth import AuthenticatedPrincipal, current_principal
@@ -637,6 +637,26 @@ async def test_channel_verifies_source_and_stops_between_assignments():
     assert len(calls) == 2
     assert result["receipts"][0]["outcome"] == "uncertain"
 
+
+
+async def test_channel_handoff_shows_only_the_task_and_keeps_notes_for_the_recipient():
+    """OpenBot posts the task as a chat message; the expected result reaches the recipient only."""
+    channel = ChannelAssignment.parse(assignment_prompt())
+    sent = []
+
+    async def call(name, args):
+        sent.append(args)
+        return True, json.dumps({"accepted": True, "taskId": "t1"})
+
+    args = {"bot_ids": ["agent-1"], "message": "One movie each?", "consult": True,
+            "rework": True, "done_when": "One line."}
+    await channel.assign(call, [{"id": "agent-1", "name": "Pat"}], args, args["message"],
+                         lambda: True)
+    assert sent[0]["task"] == "One movie each?"
+    assert sent[0]["expectedResult"] == (
+        "Only give your opinion. Do not take any action. "
+        "This is a correction of work you already finished. One line.")
+    assert expected_result({}) == "Report your findings in this channel."
 
 async def test_native_history_is_bounded_and_scoped():
     channel = ChannelAssignment.parse(assignment_prompt())

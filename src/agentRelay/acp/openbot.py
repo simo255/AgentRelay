@@ -181,7 +181,8 @@ class OpenBot:
                 lines = [f"{a['name'][:100]}: {a.get('status', 'unknown')}" for a in agents]
                 result = {"status": "\n".join(lines)[:8000]}
             elif channel:
-                result = await channel.assign(call, agents, args, _message(args), active)
+                # The chat shows only the task; the notes go to the recipient alone.
+                result = await channel.assign(call, agents, args, args["message"], active)
             else:
                 result = await self._send(call, agents, args)
             if not active():
