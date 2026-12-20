@@ -32,36 +32,44 @@ WIZ = re.compile(r"window\.WIZ_global_data\s*=\s*")
 SIGNATURE = re.compile(
     r"graphqlSubscriptionChatTransportSubscription[\"']\s*[,:]\s*[\"']([A-Za-z0-9+/=_-]{24,80})[\"']"
 )
-PRELOAD = re.compile(r"<script[^>]*\bdata-bg3-relay-preload\b[^>]*>(.*?)</script>", re.DOTALL)
 
 
-def latest_turn(html):
-    """Return the conversation, request and response IDs of the last message in Gemini Agent.
-
-    Agent has one discussion. A message that does not name the one before it replaces the
-    whole discussion, so nothing may be sent when these IDs are unknown.
-    """
-    streams = {}
+def _write(path, data):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data), encoding="utf-8")
+    os.replace(tmp, path)
     try:
-        for script in PRELOAD.findall(html):
-            for event in json.loads(script).get("events", []):
-                if event.get("kind") == "chunk":
-                    streams[event["id"]] = streams.get(event["id"], "") + event["chunk"]
-        (thread,) = [text for text in streams.values() if '"monothreadConversationTurns"' in text]
-        (connection,) = [
-            part["data"]["viewer"]["monothreadConversationTurns"] for part in json.loads(thread)
-        ]
-        turns = [edge["node"] for edge in connection["edges"]]
-        if not turns:
-            return "", "", ""
-        last = max(turns, key=lambda turn: int(turn["requestTimestampMicros"]))
-        ids = last["currentTurnIdentifiers"]
-        found = ids["conversationId"], ids["requestId"], last["response"]["selectedResponseId"]
+        path.chmod(stat.S_IRUSR | stat.S_IWUSR)
+    except OSError:
+        pass
+
+
+def thread_path(path):
+    """AgentRelay's own discussion, next to the session file so a new sign-in keeps it."""
+    return Path(path).with_suffix(".thread.json")
+
+
+def load_thread(path):
+    """Return the IDs of the last answered message, or empty ones to open a new discussion."""
+    file = thread_path(path)
+    if not file.is_file():
+        return "", "", ""
+    try:
+        data = json.loads(file.read_text(encoding="utf-8"))
+        found = data["conversation"], data["request"], data["response"]
     except (KeyError, TypeError, ValueError) as exc:
-        raise Rejected("current Agent discussion not found") from exc
+        raise Rejected("saved discussion unreadable") from exc
     if not all(isinstance(value, str) and value for value in found):
-        raise Rejected("current Agent discussion not found")
+        raise Rejected("saved discussion unreadable")
     return found
+
+
+def save_thread(path, conversation, request, response):
+    _write(thread_path(path), {
+        "conversation": conversation, "request": request, "response": response,
+    })
 
 
 def encode_varint(value):
@@ -147,7 +155,7 @@ def fetch_xsrf(client):
     return token
 
 
-def bootstrap(client, html, cookies, conversation=""):
+def bootstrap(client, html, cookies):
     wiz = parse_wiz(html)
     if not str(wiz.get("SNlM0e") or ""):
         raise Rejected("Google sign-in required")
@@ -158,38 +166,25 @@ def bootstrap(client, html, cookies, conversation=""):
         fetch_xsrf(client),
         client_context(bl, locale=locale),
         signature.group(1) if signature else DEFAULT_SIGNATURE,
-        conversation,
     )
     return session, google_cookies(cookies), {"bl": bl, "locale": locale}
 
 
 def save(path, session, cookies, meta):
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
+    _write(path, {
         "xsrf": session.xsrf,
         "client_context": session.client_context,
         "signature": session.signature,
-        "conversation": session.conversation,
         "cookies": cookies,
         "bl": meta.get("bl", ""),
         "locale": meta.get("locale", ""),
-    }
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(payload), encoding="utf-8")
-    os.replace(tmp, path)
-    try:
-        path.chmod(stat.S_IRUSR | stat.S_IWUSR)
-    except OSError:
-        pass
+    })
 
 
 def load(path=SESSION_PATH):
     path = Path(path)
     data = json.loads(path.read_text(encoding="utf-8"))
-    session = Session(
-        data["xsrf"], data["client_context"], data["signature"], data.get("conversation") or ""
-    )
+    session = Session(data["xsrf"], data["client_context"], data["signature"])
     cookies = google_cookies(data.get("cookies") or [])
     if not all((session.xsrf, session.client_context, session.signature)):
         raise Rejected("saved session incomplete")
@@ -205,14 +200,19 @@ def apply_cookies(client, cookies):
 
 @contextmanager
 def open_session(path=SESSION_PATH):
-    session, cookies, data = load(path)
+    _, cookies, _ = load(path)
+    conversation, request, response = load_thread(path)
     with httpx.Client(trust_env=False, headers={"User-Agent": UA}, timeout=30) as client:
         apply_cookies(client, cookies)
         page = client.get(AGENT, follow_redirects=False, timeout=20)
         if page.is_redirect or page.status_code != 200 or str(page.url) != AGENT:
             raise Rejected("saved session cannot open Agent")
-        conversation, request, response = latest_turn(page.text)
-        refreshed, cookies, meta = bootstrap(client, page.text, cookies, conversation)
+        refreshed, cookies, meta = bootstrap(client, page.text, cookies)
         save(path, refreshed, cookies, meta)
         apply_cookies(client, cookies)
-        yield client, replace(refreshed, parent_request=request, parent_response=response)
+        yield client, replace(
+            refreshed,
+            conversation=conversation,
+            parent_request=request,
+            parent_response=response,
+        )

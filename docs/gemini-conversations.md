@@ -38,13 +38,32 @@ ever sent. Sending only `conversationId` did not help. The sign was in the page'
 
 ## What AgentRelay does now
 
-Before each message, `latest_turn` in `src/agentRelay/bridges/gemini_session.py` reads the IDs of
-the last message from the Agent page. If it cannot find them, AgentRelay sends nothing. If you
-change this code, check on the Agent page that the previous message is still there after a send.
+AgentRelay no longer writes in the main Agent discussion. It has one discussion of its own, shared
+by every chat that reaches Gemini through AgentRelay. Its requests are still Gemini Agent requests
+(`isAgentChat`, `FEATURE_MODE_REMY`) but leave out `isAgentDirectMessage`, which means the main
+discussion.
+
+- The first message has no IDs, so Gemini opens a new discussion.
+- After each answer, the three IDs are saved in `gemini_session.thread.json`, next to the session
+  file. The next message follows them, also after a restart or a new sign-in.
+- If that file cannot be read, nothing is sent.
+- A reply that Google says did not come from Gemini Agent is refused.
+
+Gemini shows this discussion in the normal chat list, not on the Agent page. It does not know what
+was said in the main discussion.
+
+To start a new discussion, or if you deleted this one in Gemini, stop AgentRelay, delete
+`gemini_session.thread.json` and start it again.
 
 ## What is known and what is a guess
 
-Tested live on 2026-12-20: without the parent IDs the earlier messages vanished from the page, and
-with them the previous message stayed. How Google stores the messages is a guess, because this
-interface is not documented. The old messages may still exist as a disconnected branch, or they may
-be deleted.
+Tested live on 2026-12-20:
+
+- In the main discussion, without the parent IDs the earlier messages vanished from the page.
+- Two messages that follow the same one hide each other on the website only. The phone app showed
+  both, and Gemini still remembered the hidden one.
+- A message sent as described above was answered by Gemini Agent in a discussion of its own, and the
+  main discussion did not change.
+
+How Google stores the messages is a guess, because this interface is not documented. What happens
+when the saved discussion was deleted in Gemini is not tested.

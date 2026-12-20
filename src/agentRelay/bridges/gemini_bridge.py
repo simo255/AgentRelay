@@ -8,7 +8,7 @@ import re
 import time
 from pathlib import Path
 
-from agentRelay.bridges.gemini_session import open_session
+from agentRelay.bridges.gemini_session import open_session, save_thread
 from agentRelay.bridges.gemini_transport import send
 from agentRelay.bridges.inbox_bridge import InboxBridge
 from agentRelay.core.clean import is_background, is_teammate
@@ -19,10 +19,10 @@ logger.setLevel(logging.INFO)
 
 
 # Gemini writes the address of an interface card where its app shows the card.
-APPROVAL_NOTE = "🔐 Gemini needs your approval. Open Gemini Agent to continue."
+APPROVAL_NOTE = "🔐 Gemini needs your approval. Open the discussion AgentRelay uses in Gemini."
 APPROVAL_WAIT_SEC = 600.0
-UNCERTAIN = "Gemini delivery uncertain. Check Gemini Agent before resending."
-BACKGROUND_REFUSED = "Background jobs are kept out of the user's Gemini discussion."
+UNCERTAIN = "Gemini delivery uncertain. Check AgentRelay's discussion in Gemini before resending."
+BACKGROUND_REFUSED = "Background jobs are kept out of the Gemini discussion."
 _CARD = re.compile(r"https?://googleusercontent\.com/[a-z_]*card[a-z_]*/\S+")
 
 
@@ -83,7 +83,14 @@ class GeminiDirect:
 
     def _deliver(self, prompt):
         with open_session(self.session_path) as (client, session):
-            return send(client, session, prompt).text
+            reply = send(client, session, prompt)
+            if reply.request and reply.response:
+                save_thread(
+                    self.session_path, reply.conversation, reply.request, reply.response
+                )
+            else:
+                logger.warning("Gemini did not name its last message")
+            return reply.text
 
     async def _approved(self, task_id, channel) -> bool:
         """Keep the turn open until Gemini contacts the other bot, or nobody approves it."""
@@ -107,7 +114,7 @@ class GeminiDirect:
     async def _run(self, task):
         sent = False
         try:
-            # Gemini has one discussion, and it belongs to the user.
+            # Every chat shares one Gemini discussion, which the user can read.
             if task.from_agent == "mausbot" and is_background(task.instructions):
                 await self.router.cancel_task(task.id, BACKGROUND_REFUSED)
                 return
@@ -140,8 +147,8 @@ class GeminiDirect:
             else:
                 await self.router.cancel_task(
                     task.id,
-                    "Gemini showed a card instead of an answer. Open Gemini Agent: it may be "
-                    "waiting for your approval.",
+                    "Gemini showed a card instead of an answer. Open the discussion AgentRelay "
+                    "uses in Gemini: it may be waiting for your approval.",
                 )
         except asyncio.CancelledError:
             if not self.closing:

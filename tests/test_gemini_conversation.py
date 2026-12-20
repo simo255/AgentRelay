@@ -1,4 +1,4 @@
-"""Messages to Gemini must continue the one Agent discussion, never erase it."""
+"""Messages to Gemini Agent stay in AgentRelay's own discussion, never the user's main one."""
 
 import json
 from types import SimpleNamespace
@@ -8,82 +8,88 @@ import pytest
 
 from agentRelay.bridges import gemini_session
 from agentRelay.bridges.gemini_bridge import GeminiDirect, task_prompt
-from agentRelay.bridges.gemini_session import save
+from agentRelay.bridges.gemini_session import save, thread_path
 from agentRelay.bridges.gemini_transport import Rejected, Session
 
 COOKIES = [
     {"name": name, "value": "x", "domain": ".google.com"}
     for name in ("__Secure-1PSID", "__Secure-3PSID")
 ]
-
-
-def turn(number, response="rc_{}"):
-    return {"node": {
-        "currentTurnIdentifiers": {"conversationId": "c_1", "requestId": f"r_{number}"},
-        "requestTimestampMicros": str(number),
-        "response": {"selectedResponseId": response and response.format(number)}}}
-
-
-def page(turns):
-    """Google sends this data in pieces, as JSON text inside JSON."""
-    text = json.dumps([{"data": {"viewer": {"monothreadConversationTurns": {"edges": turns}}}}])
-    scripts = "".join(
-        '<script type="application/json" data-bg3-relay-preload nonce="n">'
-        + json.dumps({"events": [{"id": "thread:0", "kind": "chunk", "chunk": piece}]})
-        + "</script>"
-        for piece in (text[:40], text[40:])
-    )
-    scripts = '<script data-bg3-relay-preload>{"other":1}</script>' + scripts
-    return '<script>window.WIZ_global_data = {"SNlM0e":"token","cfb2h":"bl"};</script>' + scripts
+PAGE = '<script>window.WIZ_global_data = {"SNlM0e":"token","cfb2h":"bl"};</script>'
 
 
 @pytest.fixture
 def gemini(tmp_path, monkeypatch):
-    """A fake Gemini that, like the real one, erases the discussion without parent IDs."""
+    """A fake Gemini that opens a discussion for a message without identifiers."""
     path = tmp_path / "session.json"
-    save(path, Session("xsrf", "ctx", "sig", "c_old"), COOKIES, {})
-    state = SimpleNamespace(turns=[], html=None, posts=0)
+    save(path, Session("xsrf", "ctx", "sig"), COOKIES, {})
+    # Files saved by older versions name the user's main discussion.
+    path.write_text(json.dumps(json.loads(path.read_text()) | {"conversation": "c_main"}))
+    state = SimpleNamespace(path=path, sent=[], chats={}, broken=False)
 
     def answer(request):
         if request.url.path == "/agent":
-            return httpx.Response(200, text=state.html or page(state.turns))
+            return httpx.Response(200, text=PAGE)
         if request.method == "GET":
             return httpx.Response(200, text="xsrf-token")
-        state.posts += 1
-        ids = json.loads(request.content)["variables"]["input"]["request"]["identifiers"]
-        last = max(state.turns, key=lambda t: int(t["node"]["requestTimestampMicros"]),
-                   default=None)
-        follows = last and ids == {
-            "conversationId": "c_1",
-            "parentRequestId": last["node"]["currentTurnIdentifiers"]["requestId"],
-            "parentResponseId": last["node"]["response"]["selectedResponseId"]}
-        state.turns = [turn(100 + state.posts), *(state.turns if follows else [])]
-        reply = {"modelResponses": [{"responseId": "r", "textResponse": {"text": "OK"}}]}
+        variables = json.loads(request.content)["variables"]
+        sent = variables["input"]["request"]
+        state.sent.append((variables, sent))
+        if state.broken:
+            return httpx.Response(200, text="{")
+        ids, number = sent["identifiers"], len(state.sent)
+        chat = ids.get("conversationId") or f"c_{number}"
+        last = state.chats.get(chat)
+        assert ids == ({} if last is None else {
+            "conversationId": chat, "parentRequestId": last[0], "parentResponseId": last[1]})
+        state.chats[chat] = f"r_{number}", f"rc_{number}"
         return httpx.Response(200, json={"data": {"generate": {
-            "phase": "COMPLETED", "conversationId": "c_1", "turn": {"response": reply}}}})
+            "phase": "COMPLETED", "conversationId": chat, "turn": {
+                "currentTurnIdentifiers": {"conversationId": chat, "requestId": f"r_{number}"},
+                "response": {"selectedResponseId": f"rc_{number}", "modelResponses": [
+                    {"responseId": f"rc_{number}", "textResponse": {"text": "OK"}}]}}}}})
 
     real = httpx.Client
     monkeypatch.setattr(gemini_session.httpx, "Client", lambda **options: real(
         transport=httpx.MockTransport(answer), **options))
-    state.direct = GeminiDirect(None, str(path))
     return state
 
 
-@pytest.mark.parametrize("before", [[], [turn(1), turn(2)], [turn(2), turn(1)]])
-def test_messages_are_added_to_the_discussion(gemini, before):
-    gemini.turns = before
-    assert [gemini.direct._deliver("Hi") for _ in range(3)] == ["OK"] * 3
-    assert len(gemini.turns) == len(before) + 3
+def test_every_message_continues_the_same_separate_discussion(gemini):
+    # A new GeminiDirect each time, as after a restart.
+    assert [GeminiDirect(None, str(gemini.path))._deliver("Hi") for _ in range(3)] == ["OK"] * 3
+    assert gemini.chats == {"c_1": ("r_3", "rc_3")}
+    for variables, request in gemini.sent:
+        assert request["isAgentChat"] is True
+        assert request["userSelectedFeatureMode"] == "FEATURE_MODE_REMY"
+        assert "isAgentDirectMessage" not in request
+        assert variables["isAgentDirectMessage"] is False
 
 
-@pytest.mark.parametrize("html", [
-    page([]).split("</script>")[0], page([turn(1, response=None)]), page([{"node": {}}]),
-])
-def test_nothing_is_sent_when_the_last_message_is_unknown(gemini, html):
-    gemini.html = html
-    with pytest.raises(Rejected, match="discussion not found"):
-        gemini.direct._deliver("Hi")
-    assert gemini.posts == 0
+def test_a_new_sign_in_keeps_the_discussion(gemini):
+    GeminiDirect(None, str(gemini.path))._deliver("Hi")
+    save(gemini.path, Session("new", "ctx", "sig"), COOKIES, {})
+    GeminiDirect(None, str(gemini.path))._deliver("Hi")
+    assert list(gemini.chats) == ["c_1"]
+
+
+def test_an_unreadable_reply_keeps_the_last_known_message(gemini):
+    direct = GeminiDirect(None, str(gemini.path))
+    direct._deliver("Hi")
+    gemini.broken = True
+    with pytest.raises(Rejected):
+        direct._deliver("Hi")
+    gemini.broken = False
+    direct._deliver("Hi")
+    assert gemini.chats == {"c_1": ("r_3", "rc_3")}
+
+
+@pytest.mark.parametrize("saved", ["{", "{}", '{"conversation":"c","request":"","response":"r"}'])
+def test_nothing_is_sent_when_the_saved_discussion_is_unreadable(gemini, saved):
+    thread_path(gemini.path).write_text(saved)
+    with pytest.raises(Rejected, match="discussion unreadable"):
+        GeminiDirect(None, str(gemini.path))._deliver("Hi")
+    assert not gemini.sent
 
 
 def test_the_message_comes_first_with_at_most_one_added_line():

@@ -34,8 +34,22 @@ def test_parse_ignores_intermediate_final_response():
         + "\n"
         + __import__("json").dumps(_frame("Example Domain"))
     )
-    cid, text = parse(raw.encode(), "turn", "agent-thread")
-    assert cid == "agent-thread" and text == "Example Domain"
+    cid, _, response, text = parse(raw.encode(), "turn", "agent-thread")
+    assert (cid, response, text) == ("agent-thread", "b", "Example Domain")
+
+
+@pytest.mark.parametrize("mode, accepted", [
+    ("FEATURE_MODE_REMY", True), ("FEATURE_MODE_IMAGE_GENERATION", False)])
+def test_only_gemini_agent_may_answer(mode, accepted):
+    frame = _frame()
+    frame["data"]["generate"]["turn"]["response"]["featureModeInResponse"] = {
+        "featureModeUsedInResponse": mode}
+    raw = __import__("json").dumps(frame).encode()
+    if accepted:
+        assert parse(raw, "turn", "")[-1] == "OK"
+    else:
+        with pytest.raises(Rejected, match="regular chat"):
+            parse(raw, "turn", "")
 
 
 def test_parse_rejects_running_only():
