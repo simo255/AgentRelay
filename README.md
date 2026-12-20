@@ -8,13 +8,28 @@ AgentRelay is a self-hosted message router for [OpenMausBot](https://github.com/
 
 **Single-user beta.** [Try a local round trip](#try-it-on-your-computer) without a cloud account. [Compare connectors](#supported-agents-stable--mcp) before installing. Direct Gemini and Muse connections are unofficial and optional. [Read the limitations](#known-limitations).
 
+## Demo & screenshots
+
+[![AgentRelay 33-second local demo: OpenMausBot asks Gemini to plan a release, Gemini consults Claude Duet, and the final recommendation returns to OpenMausBot](docs/images/demo-preview.png)](https://github.com/simo255/AgentRelay/releases/download/v0.1.0-beta.2/AgentRelay-demo.mp4)
+
+*Click the preview above to [watch or download the 33-second local demo (MP4)](https://github.com/simo255/AgentRelay/releases/download/v0.1.0-beta.2/AgentRelay-demo.mp4) — real dashboard and local MCP traffic with simulated agents (no cloud accounts connected).*
+
+<details>
+<summary>Step-by-step walkthrough (all 6 frames)</summary>
+
+![Six-frame walkthrough of the local AgentRelay demo showing the handoff from OpenMausBot to Gemini Agent to Claude Duet and back](docs/images/demo-walkthrough.jpg)
+
+</details>
+
 ![The AgentRelay dashboard, with the list of exchanges on the left and an explained problem on the right](docs/images/dashboard.png)
+
+*Live troubleshooting dashboard: tracks every exchange, shows where the wait went, and explains what to do when an agent needs approval or disconnects.*
 
 ## What you get
 
 - **One bot per agent.** Chat with Dots or Muse in OpenMausBot like any other bot.
 - **Replies in the same chat.** No copy and paste between apps.
-- **Bots that help each other.** Dots and Muse can ask another OpenMausBot bot when you tell them to.
+- **Bots that help each other.** Dots and Muse can delegate to teammates in OpenMausBot and OpenBot private chats or shared channels, with compact group context and on-demand `group_history`.
 - **A clear dashboard.** See every message, its reply, where the time went, and how to fix each problem.
 - **Alerts in your chat.** OpenMausBot tells you when a login expires soon, Dots can no longer wake up or a message gets no reply.
 - **Your data on your server.** SQLite storage, OAuth sign-in, no paid relay service.
