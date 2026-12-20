@@ -6,7 +6,6 @@ import asyncio
 import json
 import logging
 import os
-import re
 import signal
 import time
 from collections import deque
@@ -16,19 +15,14 @@ from typing import Any
 
 import httpx
 
-from agentRelay.acp.native import Native
-from agentRelay.acp.openbot import OpenBot, is_context_block, strip_notes
-from agentRelay.acp.roster import BOT_ID_SETTINGS
-from agentRelay.acp.sessions import VALID_TARGETS, ACPSession, ACPSessionStore
+from agentRelay import __version__
+from agentRelay.acp.apps import connect_tools, message_text
+from agentRelay.acp.base import Access, ChatTools, Turn
+from agentRelay.acp.sessions import ACPSession, ACPSessionStore
+from agentRelay.core.agents import AGENTS, BOT_ID_SETTINGS, CHAT_AGENTS
+from agentRelay.core.apps import app_from_client
 
 logger = logging.getLogger(__name__)
-
-TARGET_LABELS: dict[str, str] = {
-    "dots": "OpenAI Dots (AgentRelay)",
-    "duet": "Claude Duet (AgentRelay)",
-    "gemini": "Gemini Agent (AgentRelay)",
-    "muse": "Meta Muse (AgentRelay)",
-}
 
 PROGRESS_DELAY = 8.0
 PROGRESS_POLL_SEC = 4.0
@@ -49,64 +43,11 @@ def _config_options(current_target: str, locked: bool = False) -> list[dict[str,
             "category": "model",
             "currentValue": current_target,
             "options": [
-                {"value": tid, "name": TARGET_LABELS[tid]}
-                for tid in ((current_target,) if locked else VALID_TARGETS)
+                {"value": tid, "name": f"{AGENTS[tid].name} (AgentRelay)"}
+                for tid in ((current_target,) if locked else CHAT_AGENTS)
             ],
         }
     ]
-
-
-_MAUSBOT_TIME_MARKER = re.compile(
-    r"Current time when this message was sent:[^\n]*\r?\n+",
-    re.IGNORECASE,
-)
-
-
-# Passages of other conversations. OpenMausBot removes both markers from the passages themselves.
-_MAUSBOT_RECALL = re.compile(
-    r"Recalled for this message\b.*?\[end of recalled passages[^\]\n]*\]\s*", re.DOTALL
-)
-
-
-def _strip_mausbot_context(text: str) -> str:
-    """Keep only the message: cloud agents have their own memory and must not read other chats."""
-    stripped = _strip_mausbot_preamble(strip_notes(text.replace("\r\n", "\n").strip()))
-    if time_line := _MAUSBOT_TIME_MARKER.match(stripped):
-        stripped = stripped[time_line.end() :]
-    if recall := _MAUSBOT_RECALL.match(stripped):
-        stripped = stripped[recall.end() :]
-    return stripped.strip()
-
-
-def _strip_mausbot_preamble(text: str) -> str:
-    """Strip OpenMausBot's internal system prompt preamble when present."""
-    stripped = text.strip()
-    if "Current time when this message was sent:" not in stripped:
-        return stripped
-    matches = list(_MAUSBOT_TIME_MARKER.finditer(stripped))
-    if not matches:
-        return stripped
-    last_match = matches[-1]
-    prefix = stripped[: last_match.start()]
-    if "OpenMausBot" in prefix or prefix.lstrip().startswith("You are "):
-        remainder = stripped[last_match.end() :].strip()
-        if remainder:
-            return remainder
-    return stripped
-
-
-def _extract_prompt_text(prompt_blocks: Any) -> str:
-    if isinstance(prompt_blocks, str):
-        return _strip_mausbot_context(prompt_blocks)
-    if not isinstance(prompt_blocks, list):
-        return ""
-    parts: list[str] = []
-    for block in prompt_blocks:
-        if isinstance(block, dict) and block.get("type") == "text":
-            text = block.get("text")
-            if isinstance(text, str) and text.strip() and not is_context_block(text):
-                parts.append(text.strip())
-    return _strip_mausbot_context("\n\n".join(parts))
 
 
 class ACPGateway:
@@ -126,9 +67,9 @@ class ACPGateway:
         socket_path: str = "",
         only_target: bool = False,
     ) -> None:
-        if default_target not in VALID_TARGETS:
+        if default_target not in CHAT_AGENTS:
             raise ValueError(
-                f"Unsupported target '{default_target}'. Choose from: {VALID_TARGETS}"
+                f"Unsupported target '{default_target}'. Choose from: {CHAT_AGENTS}"
             )
         self.base_url = base_url.rstrip("/")
         self.token = token
@@ -137,7 +78,7 @@ class ACPGateway:
         # A dedicated bot must not offer or reach another agent.
         self.locked = only_target or bool(self.bot_id)
         self.socket_path = socket_path
-        self.native: dict[str, Native | OpenBot] = {}
+        self.native: dict[str, ChatTools] = {}
         self.app: str | None = None
         self._stop: asyncio.Task[None] | None = None
         self.timeout_sec = timeout_sec
@@ -384,18 +325,13 @@ class ACPGateway:
             self.store.save()
             if native:
                 try:
-                    def current() -> Native | OpenBot | None:
+                    def current() -> ChatTools | None:
                         return None if sid in self._cancel_requested else self.native.get(sid)
 
-                    if isinstance(native, OpenBot):
-                        # The server can be on the other side of the internet.
-                        listener = await asyncio.wait_for(native.attach(
-                            self.base_url, self.token, session, task_id, self.timeout_sec, current
-                        ), 8)
-                    else:
-                        listener = await asyncio.wait_for(native.attach(
-                            self.socket_path, session, task_id, self.timeout_sec, current
-                        ), 2)
+                    turn = Turn(
+                        self.base_url, self.token, session, task_id, self.timeout_sec, current
+                    )
+                    listener = await asyncio.wait_for(native.attach(turn), native.attach_timeout)
                 except Exception:
                     logger.warning("Native roster unavailable for this turn")
                 # A normal chat remains usable when native tools are unavailable.
@@ -477,13 +413,11 @@ class ACPGateway:
 
     def _bind_native(self, session: ACPSession, params: dict) -> None:
         self.native.pop(session.session_id, None)
-        servers = params.get("mcpServers") or []
-        if session.target_agent in BOT_ID_SETTINGS and (openbot := OpenBot.discover(servers)):
-            self.native[session.session_id] = openbot
-        elif self.bot_id and self.socket_path and session.target_agent == self.default_target:
-            native = Native.discover(servers, self.bot_id)
-            if native:
-                self.native[session.session_id] = native
+        # The dedicated bot belongs to one agent only.
+        own = session.target_agent == self.default_target
+        access = Access(session.target_agent, self.bot_id if own else "", self.socket_path)
+        if tools := connect_tools(params.get("mcpServers"), access):
+            self.native[session.session_id] = tools
 
     async def handle_message(
         self, message: dict[str, Any], client: httpx.AsyncClient
@@ -495,14 +429,12 @@ class ACPGateway:
 
         if method == "initialize":
             # OpenMausBot is the default. Other apps must not appear under its name.
-            client_info = params.get("clientInfo")
-            if isinstance(client_info, dict) and client_info.get("name") == "openbot":
-                self.app = "openbot"
+            self.app = app_from_client(params.get("clientInfo"))
             await self._reply(
                 req_id,
                 {
                     "protocolVersion": 1,
-                    "agentInfo": {"name": "agentRelay-acp", "version": "0.1.0"},
+                    "agentInfo": {"name": "agentRelay-acp", "version": __version__},
                     "agentCapabilities": {
                         "loadSession": True,
                         "promptCapabilities": {
@@ -569,7 +501,7 @@ class ACPGateway:
                     req_id, -32602, f"This bot is bound to {self.default_target}"
                 )
                 return
-            if candidate in VALID_TARGETS:
+            if candidate in CHAT_AGENTS:
                 session.target_agent = candidate
                 self.store.save()
             await self._reply(
@@ -623,7 +555,7 @@ class ACPGateway:
                 await self._reply(req_id, {"stopReason": "end_turn"})
                 return
 
-            user_text = _extract_prompt_text(params.get("prompt"))
+            user_text = message_text(params.get("prompt"))
             if not user_text:
                 await self._reply(req_id, {"stopReason": "end_turn"})
                 return

@@ -134,7 +134,8 @@ Dots and Muse receive instructions from messages. Their prompts forbid risky act
 | [docs/setup.md](docs/setup.md) | Connect each agent, with prompts |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | Every problem and its fix |
 | [docs/bot-delegation.md](docs/bot-delegation.md) | How bots ask each other, and the limits |
-| [AGENTS.md](AGENTS.md) | Server installation and known pitfalls |
+| [docs/gemini-conversations.md](docs/gemini-conversations.md) | How Gemini links messages, and how a missing link wiped a discussion |
+| [AGENTS.md](AGENTS.md) | Server installation, updates and known pitfalls |
 | [SPEC.md](SPEC.md) | Architecture and data model |
 | [.env.example](.env.example) | Every setting |
 

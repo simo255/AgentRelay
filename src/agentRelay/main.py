@@ -14,6 +14,7 @@ from fastapi import Depends, FastAPI
 from fastapi.responses import RedirectResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from agentRelay import __version__
 from agentRelay.acp.roster import RosterBroker
 from agentRelay.alerts import AlertMonitor
 from agentRelay.api.routes_tasks import router as tasks_router
@@ -32,6 +33,7 @@ from agentRelay.bridges.mausbot_bridge import MausBotBridge
 from agentRelay.bridges.muse_bridge import MuseBridge
 from agentRelay.bridges.openbot_alerts import OpenBotAlerts
 from agentRelay.config import Settings, get_settings
+from agentRelay.core.agents import BOT_ID_SETTINGS
 from agentRelay.core.event_bus import EventBus
 from agentRelay.core.router import CHAT_TIMEOUT, AgentRouter
 from agentRelay.db.database import create_engine_and_sessionmaker, init_db
@@ -118,7 +120,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     files = FileStore(cfg.files_path, cfg.hub_base_url)
     roster = RosterBroker(
         agent_router,
-        {"dots": cfg.zoudot_bot_id, "muse": cfg.muse_bot_id, "gemini": cfg.gemini_bot_id},
+        {key: getattr(cfg, name.lower()) for key, name in BOT_ID_SETTINGS.items()},
     )
     bridges["dots"].live_scope = roster.live_scope
     bridges["gemini"].bind(agent_router, roster)
@@ -144,7 +146,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 agent_router.muse_direct.on_approval = monitor.approval_needed
         async with mcp_bundle.server.session_manager.run(), roster.listen(cfg.zoudot_socket):
             try:
-                await agent_router.restore_dots_watches()
+                await agent_router.start()
                 yield
             finally:
                 for job in jobs:
@@ -157,7 +159,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(
         title="AgentRelay",
-        version="0.1.0",
+        version=__version__,
         description="Open-source multi-agent MCP gateway for OpenMausBot.",
         docs_url="/docs" if cfg.docs_enabled else None,
         redoc_url="/redoc" if cfg.docs_enabled else None,
@@ -182,9 +184,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return count > 0
 
     bridges["muse"].pending = muse_pending
-    app.state.openbot_alerts = OpenBotAlerts(
-        cfg.openbot_webhook_url, cfg.openbot_webhook_secret
-    )
+    # Where each chat app receives alerts.
+    app.state.alert_channels = {
+        "mausbot": bridges["mausbot"],
+        "openbot": OpenBotAlerts(cfg.openbot_webhook_url, cfg.openbot_webhook_secret),
+    }
     app.state.roster = roster
     app.state.router = agent_router
     agent_router.agent_status = lambda agent: agent_status(agent, app.state)
@@ -196,7 +200,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/health")
     async def health() -> dict[str, str]:
-        return {"status": "ok", "service": "agentRelay"}
+        return {"status": "ok", "service": "agentRelay", "version": __version__}
 
     app.include_router(create_oauth_router(auth_manager))
     app.include_router(tasks_router)

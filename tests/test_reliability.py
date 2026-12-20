@@ -9,8 +9,10 @@ import pytest
 from sqlalchemy import update
 
 from agentRelay.acp import ACPGateway, ACPSessionStore
+from agentRelay.core.agents import AGENTS
 from agentRelay.core.schemas import DispatchResult
-from agentRelay.db.models import EventLog, Task, utc_now
+from agentRelay.db.models import Delivery, EventLog, Task, utc_now
+from agentRelay.main import create_app
 
 ADMIN = {"Authorization": "Bearer test-secret-token"}
 DOTS = {"Authorization": "Bearer dots-only-token"}
@@ -64,8 +66,18 @@ def _flaky_wake(app, monkeypatch, outcomes: list[bool]) -> AsyncMock:
     return mock
 
 
+async def _until(check, seconds=5.0):
+    async with asyncio.timeout(seconds):
+        while not (found := await check()):
+            await asyncio.sleep(0.01)
+    return found
+
+
 async def _retries_done(router) -> None:
-    await asyncio.wait_for(asyncio.gather(*router._retry_jobs), 5)
+    async def none_left():
+        return not await router.repository.deliveries("wake")
+
+    await _until(none_left)
 
 
 async def test_failed_dots_wake_is_retried(app_instance, monkeypatch) -> None:
@@ -74,7 +86,11 @@ async def test_failed_dots_wake_is_retried(app_instance, monkeypatch) -> None:
     wake = _flaky_wake(app_instance, monkeypatch, [False, False, True])
     task, _ = await router.assign_task("mausbot", "dots", "t", "i")
     assert task.status == "queued"
-    await _retries_done(router)
+
+    async def woken():
+        return (await router.repository.get_task(task.id)).status == "dispatched"
+
+    await _until(woken)
     assert wake.await_count == 3
     assert (await router.repository.get_task(task.id)).status == "dispatched"
 
@@ -85,8 +101,13 @@ async def test_retries_give_up(app_instance, monkeypatch) -> None:
     wake = _flaky_wake(app_instance, monkeypatch, [False] * 3)
     await router.assign_task("mausbot", "dots", "t", "i")
     await _retries_done(router)
+
+    async def three():
+        return wake.await_count == 3
+
+    await _until(three)
+    await asyncio.sleep(0.05)
     assert wake.await_count == 3
-    assert not router._unread_retries
 
 
 @pytest.mark.parametrize("stop", ["read", "cancelled"])
@@ -100,6 +121,7 @@ async def test_retry_stops_when_useless(app_instance, monkeypatch, stop) -> None
     else:
         await router.cancel_task(task.id)
     await _retries_done(router)
+    await asyncio.sleep(0.25)
     assert wake.await_count == 1
 
 
@@ -191,29 +213,66 @@ async def test_refused_wait_closes_the_task(tmp_path, monkeypatch) -> None:
 
 async def test_read_dots_reminders_bounded_across_restart(app_instance, monkeypatch):
     router = app_instance.state.router
+    repo = router.repository
     task, _ = await router.assign_task("mausbot", "dots", "t", "i", wake_target=False)
     remind = AsyncMock(side_effect=[TimeoutError(), True])
     monkeypatch.setattr(router.bridges["dots"], "remind", remind)
-    router.dots_reply_windows = (0.01, 60, 60)
+    router.reply_windows = (0.01, 60, 60)
     await router.list_tasks_for_agent("dots", "sent")
-    assert not router._reply_jobs
+    assert not await repo.deliveries("reply")
     await router.list_tasks_for_agent("dots")
-    job = router._reply_jobs[task.id]
+
+    async def reminded():
+        return any(e.event_type == "dots_reminder" for e in await repo.list_events())
+
+    await _until(reminded)
+    # Reading again neither adds a watch nor gives the reminder back.
     await router.list_tasks_for_agent("dots")
-    assert router._reply_jobs[task.id] is job
-    await router.repository.log_event(event_type="mcp_listed", source_agent="dots",
-                                      payload_json={"ids": [task.id]})
-    for _ in range(100):
-        if any(e.event_type == "dots_reminder" for e in await router.repository.list_events()):
-            break
-        await asyncio.sleep(0.01)
-    assert remind.await_count == 1
+    (row,) = await repo.deliveries("reply")
+    assert row.attempt == 1 and remind.await_count == 1
     await router.close()
-    router.dots_reply_windows = (60, 0.01, 0.01)
-    await router.restore_dots_watches()
-    await asyncio.wait_for(router._reply_jobs[task.id], 3)
+    async with app_instance.state.session_factory() as session:
+        (await session.get(Delivery, (task.id, "reply"))).due_at = utc_now()
+        await session.commit()
+    router.reply_windows = (60, 0.01, 0.01)
+    router.close_margin_sec = -AGENTS["dots"].chat_timeout_sec
+    await router.start()
+
+    async def closed():
+        return (await repo.get_task(task.id)).status == "failed"
+
+    await _until(closed)
     assert [call.args[0].id for call in remind.await_args_list] == [task.id, task.id]
-    assert (await router.repository.get_task(task.id)).status == "failed"
+    # Dots was only slow, so its answer is still saved.
+    done = await router.submit_task(task.id, "dots", "late answer")
+    assert done.status == "completed" and done.result == "late answer"
+
+
+async def test_dots_is_not_closed_before_its_chat(app_instance, monkeypatch):
+    router = app_instance.state.router
+    monkeypatch.setattr(router.bridges["dots"], "remind", AsyncMock(return_value=True))
+    router.reply_windows = (0.01, 0.01, 0.01)
+    task, _ = await router.assign_task("mausbot", "dots", "t", "i", wake_target=False)
+    await router.list_tasks_for_agent("dots")
+
+    async def last_window():
+        rows = await router.repository.deliveries("reply")
+        return rows and rows[0].attempt == 2 and rows[0]
+
+    row = await _until(last_window)
+    wait = (row.due_at - task.created_at.replace(tzinfo=None)).total_seconds()
+    assert wait >= AGENTS["dots"].chat_timeout_sec
+
+
+async def test_failed_wake_is_retried_after_a_restart(test_settings):
+    app = create_app(test_settings)
+    async with app.router.lifespan_context(app):
+        task, result = await app.state.router.assign_task("mausbot", "dots", "t", "i")
+        assert not result.delivered
+    app = create_app(test_settings)
+    async with app.router.lifespan_context(app):
+        (row,) = await app.state.repository.deliveries("wake")
+        assert row.task_id == task.id and row.attempt == 0
 
 
 @pytest.mark.parametrize("stop", ["reply", "cancel"])
@@ -222,9 +281,8 @@ async def test_dots_progress_defers_reminder_then_close(app_instance, monkeypatc
     task, _ = await router.assign_task("mausbot", "dots", "t", "i", wake_target=False)
     remind = AsyncMock()
     monkeypatch.setattr(router.bridges["dots"], "remind", remind)
-    router.dots_reply_windows = (0.5, 1, 1)
+    router.reply_windows = (0.5, 1, 1)
     await router.list_tasks_for_agent("dots")
-    job = router._reply_jobs[task.id]
     await asyncio.sleep(0.25)
     await router.report_progress(task.id, "dots", "Checking")
     await asyncio.sleep(0.32)
@@ -232,5 +290,6 @@ async def test_dots_progress_defers_reminder_then_close(app_instance, monkeypatc
         await router.submit_task(task.id, "dots", "done")
     else:
         await router.cancel_task(task.id)
-    await asyncio.wait_for(job, 2)
+    assert not await router.repository.deliveries()
+    await asyncio.sleep(0.6)
     remind.assert_not_awaited()

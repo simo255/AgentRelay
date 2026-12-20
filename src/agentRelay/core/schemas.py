@@ -3,9 +3,10 @@
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_serializer
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
 
-AgentId = Literal["mausbot", "dots", "duet", "gemini", "muse"]
+from agentRelay.core.apps import OTHER_APPS
+
 ConnectionMode = Literal["mcp_push", "mcp_pull", "local_hub"]
 AgentStatus = Literal["active", "ready", "asleep", "disconnected"]
 TaskStatus = Literal["queued", "dispatched", "in_progress", "completed", "failed"]
@@ -41,7 +42,15 @@ class TaskCreate(BaseModel):
     parent_task_id: str | None = None
     wake_target: bool = True
     notify_origin: bool = True
-    app: Literal["openbot"] | None = None
+    # The chat app, when it is not OpenMausBot.
+    app: str | None = None
+
+    @field_validator("app")
+    @classmethod
+    def _known_app(cls, value: str | None) -> str | None:
+        if value is not None and value not in OTHER_APPS:
+            raise ValueError(f"Unknown app. Must be one of: {sorted(OTHER_APPS)}")
+        return value
 
 
 class TaskRead(BaseModel):

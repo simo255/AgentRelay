@@ -89,8 +89,8 @@ async def test_gemini_reaches_a_teammate(
 
         await wait_for(finished)
     (task,) = await state.router.repository.list_tasks(agent_id="gemini", status=None)
-    assert prompts[0].endswith("User message:\nAsk Shopper what 37+18 is")
-    assert "chat from openbot" in prompts[0]
+    assert prompts[0].startswith("Ask Shopper what 37+18 is")
+    assert prompts[0].count("AgentRelay") == 1
     if asks != "never":
         assert [m["recipientAgentIds"] for m in sent] == [["agent-1"]]
         assert task.status == "completed" and "passed on" in task.result

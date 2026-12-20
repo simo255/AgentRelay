@@ -9,9 +9,10 @@ import os
 import sys
 from pathlib import Path
 
+from agentRelay import __version__
 from agentRelay.acp.gateway import ACPGateway
-from agentRelay.acp.roster import BOT_ID_SETTINGS
-from agentRelay.acp.sessions import VALID_TARGETS, ACPSessionStore
+from agentRelay.acp.sessions import ACPSessionStore
+from agentRelay.core.agents import AGENTS, BOT_ID_SETTINGS, CHAT_AGENTS
 
 
 def _load_env_file(path: str) -> dict[str, str]:
@@ -36,7 +37,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--version",
         action="version",
-        version="agentRelay-acp 0.1.0",
+        version=f"agentRelay-acp {__version__}",
     )
     parser.add_argument(
         "--env-file",
@@ -46,7 +47,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--target",
         default=os.environ.get("ACP_DEFAULT_TARGET", "dots"),
-        choices=list(VALID_TARGETS),
+        choices=list(CHAT_AGENTS),
         help="Default target cloud agent ('dots', 'duet', 'gemini' or 'muse')",
     )
     parser.add_argument(
@@ -67,7 +68,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--timeout",
         type=float,
-        help="Max seconds to wait (ACP_TIMEOUT_SEC, else dots 900, muse 1800, others 180)",
+        help="Max seconds to wait (ACP_TIMEOUT_SEC, else "
+        + ", ".join(f"{key} {AGENTS[key].chat_timeout_sec}" for key in CHAT_AGENTS) + ")",
     )
     parser.add_argument(
         "--sessions-path",
@@ -81,10 +83,9 @@ def resolve_runtime_options(argv: list[str] | None = None) -> tuple[argparse.Nam
     args = build_parser().parse_args(argv)
     file_env = _load_env_file(args.env_file) if args.env_file else {}
     if args.timeout is None:
-        # Dots can start several minutes after being woken. Muse sleeps between scheduled checks.
-        default_timeout = {"dots": 900, "muse": 1800}.get(args.target, 180)
         args.timeout = float(
-            os.environ.get("ACP_TIMEOUT_SEC") or file_env.get("ACP_TIMEOUT_SEC") or default_timeout
+            os.environ.get("ACP_TIMEOUT_SEC") or file_env.get("ACP_TIMEOUT_SEC")
+            or AGENTS[args.target].chat_timeout_sec
         )
     base_url = (
         args.base_url

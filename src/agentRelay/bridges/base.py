@@ -11,6 +11,8 @@ class BaseAgentBridge(ABC):
     agent_id: str
     # True when a failed wake-up should be sent again after a delay.
     retry_wake: bool = False
+    # True when the bridge has a remind(task) method, for an agent that read a task and went silent.
+    can_remind: bool = False
 
     @abstractmethod
     async def wake(self, task: TaskRead) -> DispatchResult:

@@ -1,5 +1,6 @@
 """A message wakes a sleeping Muse with the login file, and failures are explained."""
 
+import asyncio
 import json
 import secrets
 import time
@@ -106,8 +107,9 @@ async def test_temporary_failure_is_retried(muse):
     muse.status = [503, 200]
     muse.state.router.wake_retry_delays = (0.0,)
     await muse.send()
-    for job in list(muse.state.router._retry_jobs):
-        await job
+    async with asyncio.timeout(5):
+        while len(muse.calls) < 2 or not muse.bridge.woken_at:
+            await asyncio.sleep(0.01)
     assert len(muse.calls) == 2 and muse.bridge.woken_at
 
 

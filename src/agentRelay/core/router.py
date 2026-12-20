@@ -6,9 +6,11 @@ import asyncio
 import logging
 import time
 from collections.abc import Callable
+from contextlib import suppress
+from datetime import UTC, timedelta
 from typing import TYPE_CHECKING, Any
 
-from agentRelay.bridges.dots_bridge import DotsBridge
+from agentRelay.core.agents import AGENTS, normalize_agent
 from agentRelay.core.clean import clean_message, clean_title
 from agentRelay.core.event_bus import EventBus
 from agentRelay.core.schemas import (
@@ -26,46 +28,24 @@ from agentRelay.db.repository import AgentRelayRepository
 if TYPE_CHECKING:
     from agentRelay.auth import AuthenticatedPrincipal
     from agentRelay.bridges.base import BaseAgentBridge
+    from agentRelay.db.models import Delivery
 
 logger = logging.getLogger(__name__)
 
 # Delays before each new attempt, about 8 minutes in total. A Dots chat waits 15.
 WAKE_RETRY_DELAYS = (5.0, 30.0, 120.0, 300.0)
 
-# Marks a request whose chat gave up waiting. Only these accept a reply after being closed.
+# Before trying again when the database cannot be read.
+DELIVERY_ERROR_SEC = 5.0
+
+# Closed only because nobody answered in time. These still accept a reply.
 CHAT_TIMEOUT = "Timed out: the chat stopped waiting"
+NO_ANSWER = "Timed out: no reply after two reminders"
+ACCEPTS_LATE_REPLY = {CHAT_TIMEOUT, NO_ANSWER}
 
 # Keeps a looping agent from filling the log.
 MAX_PROGRESS_NOTES = 30
 MAX_NOTE_LENGTH = 160
-
-VALID_AGENT_IDS = {"mausbot", "dots", "duet", "gemini", "muse"}
-
-AGENT_ALIASES: dict[str, str] = {
-    "mausbot": "mausbot",
-    "openmausbot": "mausbot",
-    "open-mausbot": "mausbot",
-    "maus": "mausbot",
-    "dots": "dots",
-    "chatgpt": "dots",
-    "openai": "dots",
-    "openai_dots": "dots",
-    "openai-dots": "dots",
-    "gpt": "dots",
-    "duet": "duet",
-    "claude": "duet",
-    "anthropic": "duet",
-    "claude_duet": "duet",
-    "claude-duet": "duet",
-    "gemini": "gemini",
-    "google": "gemini",
-    "gemini_agent": "gemini",
-    "gemini-agent": "gemini",
-    "muse": "muse",
-    "meta": "muse",
-    "meta_muse": "muse",
-    "meta-muse": "muse",
-}
 
 
 class TaskRevised(ValueError):
@@ -89,10 +69,11 @@ class AgentRouter:
         self._task_locks: dict[str, asyncio.Lock] = {}
         self.wake_retry_delays = WAKE_RETRY_DELAYS
         # Two reminders, then a final response window. Inbox polls never reset it.
-        self.dots_reply_windows = (60.0, 120.0, 180.0)
-        self._reply_jobs: dict[str, asyncio.Task[None]] = {}
-        self._unread_retries: set[str] = set()
-        self._retry_jobs: set[asyncio.Task[None]] = set()
+        self.reply_windows = (60.0, 120.0, 180.0)
+        # Lets the chat close first, because its message says where a late reply is kept.
+        self.close_margin_sec = 30.0
+        self._planned = asyncio.Event()
+        self._loop: asyncio.Task[None] | None = None
         self.muse_direct = None
         self.gemini_direct = None
         # Set by the application, which knows the logins and wake-up signals.
@@ -127,14 +108,6 @@ class AgentRouter:
     def register_bridge(self, bridge: BaseAgentBridge) -> None:
         """Register or replace an agent bridge."""
         self.bridges[bridge.agent_id] = bridge
-
-    def _normalize_agent(self, agent_id: str) -> str:
-        normalized = AGENT_ALIASES.get(agent_id.strip().lower(), agent_id.strip().lower())
-        if normalized not in VALID_AGENT_IDS:
-            raise ValueError(
-                f"Unknown agent_id '{agent_id}'. Must be one of: {sorted(VALID_AGENT_IDS)}"
-            )
-        return normalized
 
     async def _emit(
         self,
@@ -173,8 +146,8 @@ class AgentRouter:
         caller_principal: AuthenticatedPrincipal | None = None,
     ) -> tuple[TaskRead, DispatchResult | None]:
         """Create a task and optionally dispatch it to the target agent bridge."""
-        from_agent = self._normalize_agent(from_agent)
-        to_agent = self._normalize_agent(to_agent)
+        from_agent = normalize_agent(from_agent)
+        to_agent = normalize_agent(to_agent)
         self._enforce_caller_identity(from_agent, caller_principal)
         if not app:
             await self._mark_seen(from_agent, caller_principal)
@@ -224,96 +197,111 @@ class AgentRouter:
                                   status="dispatched", delivery_method="muse_ws")
         result = await self._wake(task)
         bridge = self.bridges.get(task.to_agent)
-        if (
-            bridge is not None
-            and bridge.retry_wake
-            and not result.delivered
-            and task.id not in self._unread_retries
-        ):
-            self._unread_retries.add(task.id)
-            job = asyncio.create_task(self._retry_wake(task.id))
-            self._retry_jobs.add(job)
-            job.add_done_callback(self._retry_jobs.discard)
+        if bridge and bridge.retry_wake and not result.delivered and self.wake_retry_delays:
+            await self._plan(task.id, "wake", self.wake_retry_delays[0])
         return result
 
-    async def _retry_wake(self, task_id: str) -> None:
-        """Stop as soon as the agent is woken, reads its tasks, or the task is closed."""
-        try:
-            for delay in self.wake_retry_delays:
-                await asyncio.sleep(delay)
-                task = await self.repository.get_task(task_id)
-                if task_id not in self._unread_retries or task is None or task.status != "queued":
-                    return
-                if (await self._wake(task)).delivered:
-                    return
-            logger.warning("Gave up waking the agent for task %s", task_id)
-        except Exception:
-            logger.exception("Wake-up retry failed for task %s", task_id)
-        finally:
-            self._unread_retries.discard(task_id)
+    async def _plan(self, task_id: str, kind: str, delay: float) -> None:
+        if await self.repository.add_delivery(task_id, kind, utc_now() + timedelta(seconds=delay)):
+            self._planned.set()
 
-    def _watch_if_pending(self, task: TaskRead, sent: int = 0) -> None:
+    async def start(self) -> None:
+        """Continue the deliveries that a restart interrupted, then run every planned one."""
+        for row in await self.repository.deliveries("worker"):
+            try:
+                await self._resume_worker(row)
+            except Exception:
+                logger.exception("Could not resume task %s", row.task_id)
+        self._loop = asyncio.create_task(self._run_deliveries())
+
+    async def _resume_worker(self, row: Delivery) -> None:
+        task = await self.repository.get_task(row.task_id)
+        worker = {"muse": self.muse_direct, "gemini": self.gemini_direct}.get(task.to_agent)
+        if worker:
+            await worker.resume(task, row.data_json)
+        elif row.data_json.get("sent"):
+            await self.cancel_task(task.id, "Delivery uncertain after a restart")
+        else:
+            # Direct delivery was turned off before the message left.
+            if not await self.repository.release_muse(task.id):
+                await self.repository.drop_deliveries("worker", [task.id])
+            await self.dispatch(await self.repository.get_task(task.id))
+
+    async def _run_deliveries(self) -> None:
+        while True:
+            self._planned.clear()
+            try:
+                rows = await self.repository.deliveries(due_before=utc_now())
+                await asyncio.gather(*(self._deliver(row) for row in rows))
+                due = await self.repository.next_delivery_at()
+                wait = (due.replace(tzinfo=UTC) - utc_now()).total_seconds() if due else None
+            except Exception:
+                logger.exception("Planned deliveries failed")
+                wait = DELIVERY_ERROR_SEC
+            with suppress(TimeoutError):
+                await asyncio.wait_for(self._planned.wait(), wait if wait is None else max(0, wait))
+
+    async def _deliver(self, row: Delivery) -> None:
+        if row.kind == "wake":
+            await self._retry_wake(row)
+        elif row.kind == "reply":
+            await self._remind(row)
+
+    async def _retry_wake(self, row: Delivery) -> None:
+        """Stops as soon as the agent is woken, reads its tasks, or the task is closed."""
+        delays = self.wake_retry_delays
+        last = row.attempt + 1 >= len(delays)
+        after = None if last else utc_now() + timedelta(seconds=delays[row.attempt + 1])
+        if not await self.repository.claim_delivery(row, after):
+            return
+        task = await self.repository.get_task(row.task_id)
+        try:
+            if task.status != "queued" or (await self._wake(task)).delivered:
+                await self.repository.drop_deliveries("wake", [task.id])
+            elif last:
+                logger.warning("Gave up waking the agent for task %s", task.id)
+        except Exception:
+            logger.exception("Wake-up retry failed for task %s", task.id)
+
+    async def _watch_reply(self, task: TaskRead) -> None:
         bridge = self.bridges.get(task.to_agent)
-        if (
-            isinstance(bridge, DotsBridge) and bridge.retry_wake
-            and task.status in {"queued", "dispatched", "in_progress"}
-            and task.id not in self._reply_jobs
-        ):
-            self._reply_jobs[task.id] = asyncio.create_task(
-                self._watch_dots_reply(task.id, bridge, sent)
-            )
+        if bridge and bridge.can_remind and task.status in {"queued", "dispatched", "in_progress"}:
+            await self._plan(task.id, "reply", self.reply_windows[0])
 
-    async def restore_dots_watches(self) -> None:
-        """Resume previously read chats without reissuing spent reminders."""
-        for task in await self.repository.list_tasks(agent_id="dots", status="pending"):
-            events = await self.repository.events_for_window(task)
-            if any(e.event_type == "mcp_listed" and e.source_agent == "dots"
-                   and task.id in e.payload_json.get("ids", []) for e in events):
-                sent = sum(e.event_type == "dots_reminder"
-                           and e.payload_json.get("task_id") == task.id for e in events)
-                self._watch_if_pending(task, sent)
-
-    async def _watch_dots_reply(self, task_id: str, bridge: DotsBridge, sent: int) -> None:
+    async def _remind(self, row: Delivery) -> None:
+        """Remind an agent that read a message and went silent, then close the message."""
+        windows = self.reply_windows
+        task = await self.repository.get_task(row.task_id)
+        if row.attempt + 1 >= len(windows):
+            if await self.repository.claim_delivery(row):
+                await self.cancel_task(task.id, NO_ANSWER)
+            return
+        after = utc_now() + timedelta(seconds=windows[row.attempt + 1])
+        if row.attempt + 2 == len(windows):
+            # The chat still waits, so never close the message before it does.
+            limit = AGENTS[task.to_agent].chat_timeout_sec + self.close_margin_sec
+            after = max(after, task.created_at.replace(tzinfo=UTC) + timedelta(seconds=limit))
+        if not await self.repository.claim_delivery(row, after):
+            return
         try:
-            seen = 0
-            windows = self.dots_reply_windows
-            for index in range(min(sent, len(windows) - 1), len(windows)):
-                while True:
-                    notes = await self.wait_for_progress(task_id, seen, windows[index])
-                    task = await self.repository.get_task(task_id)
-                    if task is None or task.status in {"completed", "failed"}:
-                        return
-                    if len(notes) == seen:
-                        break
-                    # New progress restarts this window without replenishing retries.
-                    seen = len(notes)
-                if index == len(windows) - 1:
-                    await self.cancel_task(task_id, "Dots did not respond after reminders")
-                    return
-                try:
-                    delivered = await bridge.remind(task)
-                except Exception:
-                    logger.exception("Dots reminder failed for %s", task_id)
-                    delivered = False
-                await self.repository.log_event(
-                    event_type="dots_reminder", source_agent="hub", target_agent="dots",
-                    payload_json={"task_id": task_id, "attempt": index + 1, "delivered": delivered},
-                )
+            delivered = await self.bridges[task.to_agent].remind(task)
         except Exception:
-            logger.exception("Dots reply monitor failed for %s", task_id)
-        finally:
-            self._reply_jobs.pop(task_id, None)
+            logger.exception("Reminder failed for %s", task.id)
+            delivered = False
+        await self.repository.log_event(
+            event_type="dots_reminder", source_agent="hub", target_agent=task.to_agent,
+            payload_json={"task_id": task.id, "attempt": row.attempt + 1, "delivered": delivered},
+        )
 
     async def close(self) -> None:
-        """Stop pending wake-up retries."""
+        """Stop the running deliveries. Their state is saved, so start() continues them."""
+        if self._loop:
+            self._loop.cancel()
+            await asyncio.gather(self._loop, return_exceptions=True)
         if self.muse_direct:
             await self.muse_direct.close()
         if self.gemini_direct:
             await self.gemini_direct.close()
-        jobs = [*self._retry_jobs, *self._reply_jobs.values()]
-        for job in jobs:
-            job.cancel()
-        await asyncio.gather(*jobs, return_exceptions=True)
 
     async def _wake(self, task: TaskRead) -> DispatchResult:
         bridge = self.bridges.get(task.to_agent)
@@ -356,16 +344,16 @@ class AgentRouter:
         caller_principal: AuthenticatedPrincipal | None = None,
     ) -> list[dict[str, Any]]:
         """List tasks for an agent, or with status='sent' its own latest requests."""
-        agent_id = self._normalize_agent(agent_id)
+        agent_id = normalize_agent(agent_id)
         self._enforce_caller_identity(agent_id, caller_principal)
         await self._mark_seen(agent_id, caller_principal)
         if status == "sent":
             tasks = await self.repository.list_tasks(from_agent=agent_id, limit=10)
         else:
             tasks = await self.repository.list_tasks(agent_id=agent_id, status=status)
-            self._unread_retries.difference_update(task.id for task in tasks)
+            await self.repository.drop_deliveries("wake", [task.id for task in tasks])
             for task in tasks:
-                self._watch_if_pending(task)
+                await self._watch_reply(task)
         return [{"task": task.model_dump(mode="json")} for task in tasks]
 
     async def steer_task(self, task_id: str, text: str) -> bool:
@@ -380,7 +368,7 @@ class AgentRouter:
         caller_principal: AuthenticatedPrincipal | None = None,
     ) -> bool:
         """Show the sender what the agent is doing. Return False when nobody can see it."""
-        agent_id = self._normalize_agent(agent_id)
+        agent_id = normalize_agent(agent_id)
         self._enforce_caller_identity(agent_id, caller_principal)
         note = " ".join(note.split())[:MAX_NOTE_LENGTH]
         if not note:
@@ -403,6 +391,10 @@ class AgentRouter:
                     target_agent=task.from_agent,
                     payload={"task_id": task_id, "note": note},
                 )
+                # An agent that says what it is doing needs no reminder yet.
+                for row in await self.repository.deliveries("reply", task_id=task_id):
+                    quiet = timedelta(seconds=self.reply_windows[row.attempt])
+                    await self.repository.postpone_delivery(task_id, "reply", utc_now() + quiet)
         return True
 
     async def wait_for_progress(
@@ -434,7 +426,7 @@ class AgentRouter:
         caller_principal: AuthenticatedPrincipal | None = None,
     ) -> TaskRead:
         """Complete or fail a task and notify the caller."""
-        agent_id = self._normalize_agent(agent_id)
+        agent_id = normalize_agent(agent_id)
         self._enforce_caller_identity(agent_id, caller_principal)
         if status not in {"completed", "failed"}:
             raise ValueError("status must be 'completed' or 'failed'")
@@ -453,7 +445,9 @@ class AgentRouter:
             if existing.to_agent == "dots" and await self.repository.needs_reread(task_id):
                 raise TaskRevised(existing)
 
-            late = existing.status == "failed" and existing.error_message == CHAT_TIMEOUT
+            late = (
+                existing.status == "failed" and existing.error_message in ACCEPTS_LATE_REPLY
+            )
             allowed = {"queued", "dispatched", "in_progress"} | ({"failed"} if late else set())
             await self._mark_seen(agent_id, caller_principal)
             updated = await self.repository.transition_task_status(

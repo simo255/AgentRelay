@@ -12,7 +12,6 @@ from uuid import uuid4
 
 logger = logging.getLogger(__name__)
 
-VALID_TARGETS = ("dots", "duet", "gemini", "muse")
 MAX_HISTORY_TURNS = 10
 MAX_REQUEST_KEYS = 200
 

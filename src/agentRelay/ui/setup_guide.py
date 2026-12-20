@@ -136,9 +136,11 @@ def guides(base: str) -> list[Guide]:
             "on the MCP inbox.",
             (
                 Step("Sign in once", "On your computer, run python integrations/gemini/login.py, "
-                     "sign in, open https://gemini.google.com/agent, then close that Chrome window."),
+                     "sign in, open https://gemini.google.com/agent, "
+                     "then close that Chrome window."),
                 Step("Save the session", "Copy the session file to the relay and protect it. "
-                     "It gives access to the Google account, so never share it or paste it in a chat.",
+                     "It gives access to the Google account, "
+                     "so never share it or paste it in a chat.",
                      "secrets/gemini_session.json"),
                 Step("Turn on the wake-up", "Set GEMINI_SESSION_PATH to that file in .env, then "
                      "restart AgentRelay."),

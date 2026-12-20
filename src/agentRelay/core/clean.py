@@ -7,6 +7,7 @@ line stays: which bot wrote the message. Text that does not match a known wrappe
 import re
 
 from agentRelay.acp.openbot import strip_notes
+from agentRelay.core.apps import OTHER_APPS
 
 _PROACTIVITY = re.compile(
     r"\AOpenBot Proactivity is on\..*?\n--- current message ---\n", re.DOTALL
@@ -44,11 +45,30 @@ _REPORT = re.compile(
     r"That is @(?P=name)'s own account, [^\n]*\s*\Z",
     re.DOTALL,
 )
-_TEAMMATE_LABEL = re.compile(r"\A(?:Question|Reply) from OpenBot teammate [^\n]+:\n")
+_TEAMMATE_LABEL = re.compile(
+    rf"\A(?:Question|Reply) from (?:{'|'.join(re.escape(a.name) for a in OTHER_APPS.values())}) "
+    r"teammate [^\n]+:\n"
+)
+
+
+# Work that the apps give their model between chats. The user never sees these requests.
+_BACKGROUND = re.compile(
+    r"\A(?:OpenBot finish check\. You check "
+    r"|OpenBot thread title\. You write "
+    r"|You keep the long-term memory of the agent in this profile\. "
+    r"|You prepare private follow-ups\. Treat JSON "
+    r"|You write one short chat message that the agent named in the JSON sends "
+    r"|You are the [A-Z]+ step of a memory system )"
+)
+
+
+def is_background(text: str) -> bool:
+    """True for an automatic job of OpenBot or OpenMausBot, not a message for the agent."""
+    return _BACKGROUND.match(text) is not None
 
 
 def is_teammate(text: str) -> bool:
-    """True for a cleaned message from another OpenBot bot."""
+    """True for a cleaned message from another bot of OpenBot or a similar app."""
     return _TEAMMATE_LABEL.match(text) is not None
 
 

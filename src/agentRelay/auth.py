@@ -27,6 +27,7 @@ from fastapi.security import (
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from agentRelay.config import Settings
+from agentRelay.core.agents import AGENTS, agent_from_login_url
 
 logger = logging.getLogger(__name__)
 _bearer_scheme = HTTPBearer(auto_error=False)
@@ -34,8 +35,6 @@ _basic_scheme = HTTPBasic(auto_error=False)
 DEFAULT_ACCESS_TOKEN_TTL = 2592000  # 30 days
 OAUTH_RATE_LIMIT_MAX = 10
 OAUTH_RATE_LIMIT_WINDOW_SEC = 60.0
-
-_VALID_BIND_AGENTS = ("dots", "duet", "gemini", "muse", "mausbot")
 
 
 @dataclass(frozen=True)
@@ -83,20 +82,6 @@ class AccessTokenRecord:
     agent_id: str = "dots"
 
 
-def _infer_agent_from_redirect_uri(redirect_uri: str) -> str | None:
-    """Suggest an identity for known clients. An unknown client must be chosen by the admin."""
-    lower = redirect_uri.lower()
-    if "claude.ai" in lower or "anthropic.com" in lower:
-        return "duet"
-    if "googleusercontent.com" in lower or "google.com" in lower:
-        return "gemini"
-    if "chatgpt.com" in lower or "openai.com" in lower:
-        return "dots"
-    if "meta.ai" in lower or "meta.com" in lower:
-        return "muse"
-    return None
-
-
 class AuthManager:
     """Manages static Bearer tokens, per-agent tokens, and OAuth 2.1 PKCE flows."""
 
@@ -124,7 +109,7 @@ class AuthManager:
             agent_id, token = part.split("=", maxsplit=1)
             aid = agent_id.strip().lower()
             tok = token.strip()
-            if aid in _VALID_BIND_AGENTS and tok:
+            if aid in AGENTS and tok:
                 mapping[tok] = aid
         return mapping
 
@@ -461,13 +446,13 @@ def create_oauth_router(auth_manager: AuthManager) -> APIRouter:
         if client and client.redirect_uris and redirect_uri not in client.redirect_uris:
             raise HTTPException(status_code=400, detail="Invalid redirect_uri")
 
-        default_agent = _infer_agent_from_redirect_uri(redirect_uri)
+        default_agent = agent_from_login_url(redirect_uri)
         display_name = client.client_name if client else f"MCP Client ({client_id[:16]})"
         esc = html.escape
         options_html = "" if default_agent else '<option value="">Choose an agent</option>'
         options_html += "".join(
             f'<option value="{aid}" {"selected" if aid == default_agent else ""}>{aid}</option>'
-            for aid in _VALID_BIND_AGENTS
+            for aid in AGENTS
         )
         body = f"""<!doctype html>
 <html lang="en">
@@ -536,8 +521,8 @@ def create_oauth_router(auth_manager: AuthManager) -> APIRouter:
 
         bound_agent = (
             agent_id.strip().lower()
-            if agent_id.strip().lower() in _VALID_BIND_AGENTS
-            else _infer_agent_from_redirect_uri(redirect_uri)
+            if agent_id.strip().lower() in AGENTS
+            else agent_from_login_url(redirect_uri)
         )
         if bound_agent is None:
             raise HTTPException(status_code=400, detail="Choose an agent identity")

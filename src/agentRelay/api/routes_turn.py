@@ -1,4 +1,4 @@
-"""WebSocket the ACP gateway keeps open during one OpenBot turn, so the agent can ask teammates."""
+"""WebSocket the gateway keeps open during a turn of a remote app, so the agent asks teammates."""
 
 import asyncio
 
@@ -10,7 +10,7 @@ router = APIRouter()
 
 
 @router.websocket("/api/turn")
-async def openbot_turn(websocket: WebSocket) -> None:
+async def remote_turn(websocket: WebSocket) -> None:
     state = websocket.app.state
     scheme, _, token = websocket.headers.get("authorization", "").partition(" ")
     principal = state.auth_manager.authenticate_bearer(token) if scheme == "Bearer" else None
@@ -32,7 +32,7 @@ async def openbot_turn(websocket: WebSocket) -> None:
 
     pumping = asyncio.create_task(pump())
     try:
-        await state.roster.accept_openbot(reader, SocketWriter(websocket))
+        await state.roster.accept_remote(reader, SocketWriter(websocket))
     finally:
         gone = pumping.done()
         pumping.cancel()

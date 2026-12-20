@@ -49,7 +49,7 @@
 <h2 id="new-title">New message</h2>
 <p>Sends directly to an agent, outside of any OpenMausBot or OpenBot chat. Useful to test a connection.</p>
 <div class="pair">{% for field,label,first in [('from_agent','From','mausbot'),('to_agent','To','')] %}
-<label>{{ label }}<select name="{{ field }}" required>{% if not first %}<option value="">Choose an agent</option>{% endif %}{% for c in cards if c.agent.id != 'openbot' %}<option value="{{ c.agent.id }}" {% if c.agent.id==first %}selected{% endif %}>{{ c.agent.display_name }}</option>{% endfor %}</select></label>{% endfor %}</div>
+<label>{{ label }}<select name="{{ field }}" required>{% if not first %}<option value="">Choose an agent</option>{% endif %}{% for c in cards if c.agent.id not in apps %}<option value="{{ c.agent.id }}" {% if c.agent.id==first %}selected{% endif %}>{{ c.agent.display_name }}</option>{% endfor %}</select></label>{% endfor %}</div>
 <label>Subject<input required name="title" maxlength="255"></label>
 <label>Message<textarea required name="instructions" rows="5"></textarea></label>
 <p role="alert"></p>

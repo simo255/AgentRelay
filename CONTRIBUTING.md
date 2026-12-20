@@ -28,6 +28,7 @@ Add a test for each behavior you change. AgentRelay runs no AI model, so tests n
 ## Good to know
 
 - Read section 4 of [AGENTS.md](AGENTS.md) before changing MCP or OAuth code. Each item fixes a real failure.
+- To add a chat app or an agent, see [docs/add-an-app.md](docs/add-an-app.md).
 - Prompts live in `src/agentRelay/ui/setup_guide.py`, and problems in `src/agentRelay/ui/problems.py`. After a change, run `python docs/generate.py` to update the docs.
 - The dashboard has no build step. Its HTML, CSS and JavaScript are in `src/agentRelay/ui/templates`.
 - Never commit a real token, webhook address, domain, bot ID or message. Use `relay.example.com` in examples.

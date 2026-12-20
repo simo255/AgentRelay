@@ -22,24 +22,9 @@ from urllib.parse import urlparse
 
 import httpx
 
+from agentRelay.core.agents import normalize_agent
+
 logger = logging.getLogger(__name__)
-
-AGENT_EVENT_ALIASES = {
-    "chatgpt": "dots",
-    "openai": "dots",
-    "gpt": "dots",
-    "dots": "dots",
-    "claude": "duet",
-    "anthropic": "duet",
-    "duet": "duet",
-    "gemini": "gemini",
-    "google": "gemini",
-    "muse": "muse",
-    "meta": "muse",
-    "mausbot": "mausbot",
-    "openmausbot": "mausbot",
-}
-
 
 def sign_standard_webhook(
     secret: str, webhook_id: str, timestamp: str, raw_body: str
@@ -115,6 +100,15 @@ class MCPEventSubscription:
     refresh_before: str
 
 
+def is_current(sub: MCPEventSubscription) -> bool:
+    """False once the renewal date that the client was given has passed or cannot be read."""
+    try:
+        until = datetime.fromisoformat(sub.refresh_before)
+    except (TypeError, ValueError):
+        return False
+    return (until if until.tzinfo else until.replace(tzinfo=UTC)) > datetime.now(UTC)
+
+
 class MCPEventManager:
     """Tracks live MCP Event subscribers, persisted webhooks, and outbound pushes."""
 
@@ -177,7 +171,10 @@ class MCPEventManager:
     @property
     def has_active_session(self) -> bool:
         """Return True if a live subscriber, static webhook, or MCP subscription exists."""
-        return bool(self._subscribers or self.event_webhook_url or self.subscriptions)
+        return bool(
+            self._subscribers or self.event_webhook_url
+            or any(is_current(sub) for sub in self.subscriptions.values())
+        )
 
     @staticmethod
     def list_event_definitions() -> list[dict[str, Any]]:
@@ -231,8 +228,9 @@ class MCPEventManager:
         if not secret:
             raise ValueError("delivery.secret is required")
 
-        raw_agent = str((arguments or {}).get("to_agent", "dots")).strip().lower()
-        to_agent = AGENT_EVENT_ALIASES.get(raw_agent, raw_agent) or "dots"
+        to_agent = str((arguments or {}).get("to_agent") or "dots")
+        if to_agent != "*":
+            to_agent = normalize_agent(to_agent)
 
         subscription_id = f"sub_{secrets.token_hex(12)}"
         challenge = secrets.token_urlsafe(24)
@@ -277,6 +275,11 @@ class MCPEventManager:
             secret=secret,
             refresh_before=refresh_before,
         )
+        # Subscribing again to the same address renews it. Keeping both would wake the agent twice.
+        self.subscriptions = {
+            key: old for key, old in self.subscriptions.items()
+            if old.to_agent != to_agent or (old.url != url and is_current(old))
+        }
         self.subscriptions[subscription_id] = sub
         self._save_subscriptions()
         return sub
@@ -348,6 +351,7 @@ class MCPEventManager:
             sub
             for sub in list(self.subscriptions.values())
             if sub.event_name == "task.assigned" and sub.to_agent in {agent_id, "*"}
+            and is_current(sub)
         ]
         if matching:
             # Same ID on every attempt, so a receiver can ignore one it already got.

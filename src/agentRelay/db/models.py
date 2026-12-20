@@ -68,6 +68,24 @@ class Task(Base):
     )
 
 
+class Delivery(Base):
+    """What AgentRelay must still do for an open task, so that a restart forgets nothing.
+
+    wake: send a failed wake-up again. reply: remind an agent that read the message.
+    worker: a direct worker holds the message. data_json says whether it was sent.
+    """
+
+    __tablename__ = "deliveries"
+
+    task_id: Mapped[str] = mapped_column(String(36), ForeignKey("tasks.id"), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(16), primary_key=True)
+    attempt: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    due_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), index=True, nullable=True
+    )
+    data_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+
+
 class EventLog(Base):
     """Persistent audit log of hub events."""
 

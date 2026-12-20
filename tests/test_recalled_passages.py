@@ -2,7 +2,7 @@
 
 import pytest
 
-from agentRelay.acp.gateway import _extract_prompt_text
+from agentRelay.acp.apps import message_text
 
 TIME = "Current time when this message was sent: Tuesday, 2000-01-04 12:41 UTC.\n\n"
 RECALL = (
@@ -21,8 +21,8 @@ PREAMBLE = "You are a test assistant in OpenMausBot.\nRules...\n"
     "[You are joining this conversation mid-thread. The conversation so far:]\n\nUser: Hi",
 ])
 def test_only_the_message_is_kept(before, message):
-    assert _extract_prompt_text(before + message) == message
-    assert _extract_prompt_text([{"type": "text", "text": before + message}]) == message
+    assert message_text(before + message) == message
+    assert message_text([{"type": "text", "text": before + message}]) == message
 
 
 @pytest.mark.parametrize("message", [
@@ -32,7 +32,7 @@ def test_only_the_message_is_kept(before, message):
     "Explain this: " + RECALL + "Thanks",
 ])
 def test_other_messages_are_untouched(message):
-    assert _extract_prompt_text(message) == message
+    assert message_text(message) == message
 
 
 async def test_waiting_chats_ask_for_progress(app_instance):

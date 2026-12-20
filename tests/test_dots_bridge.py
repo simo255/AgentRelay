@@ -213,7 +213,7 @@ async def test_mcp_event_auto_prunes_404_subscription(tmp_path, monkeypatch) -> 
         to_agent="dots",
         url="https://connectors.api.openai.com/webhook/mcp-events/dead",
         secret=test_secret,
-        refresh_before="2027-01-01T00:00:00Z",
+        refresh_before="2099-01-01T00:00:00Z",
     )
     event_mgr.subscriptions["sub_ok"] = MCPEventSubscription(
         subscription_id="sub_ok",
@@ -221,7 +221,7 @@ async def test_mcp_event_auto_prunes_404_subscription(tmp_path, monkeypatch) -> 
         to_agent="dots",
         url="https://connectors.api.openai.com/webhook/mcp-events/ok",
         secret=test_secret,
-        refresh_before="2027-01-01T00:00:00Z",
+        refresh_before="2099-01-01T00:00:00Z",
     )
     event_mgr._save_subscriptions()
 

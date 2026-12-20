@@ -261,15 +261,15 @@ async def test_acp_gateway_cancel_and_timeout(
     assert replies[-1]["result"]["stopReason"] == "cancelled"
 
 
-@pytest.mark.parametrize("target, seconds", [("dots", 900), ("muse", 1800), ("gemini", 180)])
+@pytest.mark.parametrize("target, seconds", [("dots", 900), ("muse", 1800), ("gemini", 900)])
 def test_acp_default_wait(target, seconds, monkeypatch) -> None:
     from agentRelay.acp.__main__ import resolve_runtime_options
-    from agentRelay.ui.monitor import DEADLINES
+    from agentRelay.core.agents import AGENTS
 
     monkeypatch.delenv("ACP_TIMEOUT_SEC", raising=False)
     monkeypatch.delenv("ACP_ENV_FILE", raising=False)
     args, _, _ = resolve_runtime_options(["--target", target])
-    assert args.timeout == DEADLINES[target] == seconds
+    assert args.timeout == AGENTS[target].chat_timeout_sec == seconds
 
 
 def test_acp_cli_env_file_loading(tmp_path: Path, monkeypatch) -> None:
@@ -352,9 +352,9 @@ async def test_acp_gateway_strips_openmausbot_preamble(
     await asyncio.gather(*list(gw._inflight_prompts.values()))
 
     # Normal prompts without OpenMausBot preamble pass through unchanged
-    from agentRelay.acp.gateway import _extract_prompt_text
+    from agentRelay.acp.apps import message_text
 
-    assert _extract_prompt_text("Just a normal prompt") == "Just a normal prompt"
+    assert message_text("Just a normal prompt") == "Just a normal prompt"
 
 
 async def test_acp_gateway_reloaded_session_accepts_reused_request_id(

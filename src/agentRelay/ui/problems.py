@@ -62,7 +62,8 @@ PROBLEMS: dict[str, Problem] = {
         (
             "Open the agent's own app and check for an approval request.",
             "Check whether the work was done anyway before sending it again.",
-            "For long work, raise ACP_TIMEOUT_SEC. Default: 900 seconds for Dots, 1800 for Muse.",
+            "For long work, raise ACP_TIMEOUT_SEC. "
+            "Default: 900 seconds for Dots and Gemini, 1800 for Muse.",
         ),
     ),
     "auth": Problem(

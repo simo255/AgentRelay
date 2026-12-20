@@ -120,6 +120,7 @@ m.run()
                 sys.executable,
                 str(proxy),
                 {"OMB_COMMS_TOKEN": "not-a-real-token"},
+                socket=sock,
             )
             await gw.handle_message(
                 {

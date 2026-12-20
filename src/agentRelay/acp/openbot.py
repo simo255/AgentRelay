@@ -12,10 +12,13 @@ import logging
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 from urllib.parse import urlsplit
 
 from websockets.asyncio.client import connect
+
+from agentRelay.acp.base import Access, ChatAppAdapter, Turn
+from agentRelay.core.agents import BOT_ID_SETTINGS
 
 if TYPE_CHECKING:
     from mcp import ClientSession
@@ -64,6 +67,9 @@ def _message(args: dict) -> str:
 
 @dataclass(frozen=True)
 class OpenBot:
+    # The server can be on the other side of the internet.
+    attach_timeout: ClassVar[float] = 8
+
     url: str
     token: str = field(repr=False)
 
@@ -194,24 +200,38 @@ class OpenBot:
         finally:
             await ws.close()
 
-    async def attach(
-        self, base_url: str, token: str, session, task_id: str, timeout: float,
-        current: Callable[[], object],
-    ) -> asyncio.Task:
+    async def attach(self, turn: Turn) -> asyncio.Task:
+        session, task_id = turn.session, turn.task_id
+
         def active() -> bool:
             return (
-                current() is self and session.active_task_id == task_id and not session.closed
+                turn.current() is self
+                and session.active_task_id == task_id
+                and not session.closed
             )
 
-        address = "ws" + base_url.removeprefix("http") + "/api/turn"
-        ws = await connect(address, additional_headers={"Authorization": f"Bearer {token}"})
+        address = "ws" + turn.base_url.removeprefix("http") + "/api/turn"
+        ws = await connect(address, additional_headers={"Authorization": f"Bearer {turn.token}"})
         try:
             await ws.send(json.dumps({
                 "task": task_id, "agent": session.target_agent,
-                "session": session.session_id, "seconds": timeout,
+                "session": session.session_id, "seconds": turn.timeout,
             }))
-            turn = json.loads(await ws.recv())["registered"]
-            return asyncio.create_task(self.serve(ws, turn, active))
+            registered = json.loads(await ws.recv())["registered"]
+            return asyncio.create_task(self.serve(ws, registered, active))
         except BaseException:
             await ws.close()
             raise
+
+
+class OpenBotApp(ChatAppAdapter):
+    id = "openbot"
+
+    def is_context(self, text: str) -> bool:
+        return is_context_block(text)
+
+    def strip(self, text: str) -> str:
+        return strip_notes(text)
+
+    def connect(self, servers: list, access: Access) -> OpenBot | None:
+        return OpenBot.discover(servers) if access.target in BOT_ID_SETTINGS else None

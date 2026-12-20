@@ -34,6 +34,9 @@ MAX_STATUS_NOTES = 20
 FILES_SEC = 100
 MAX_FILE_BYTES = 20 * 2**20
 MAX_FILES = 8
+# After a restart, Muse may still be writing the reply to a message that was already sent.
+RESUME_DELAYS = (0, 20, 40, 60, 90)
+UNCERTAIN = "Muse delivery uncertain. Check Muse before resending."
 GENERIC_APPROVAL = {"", "needs approval", "is working"}
 
 
@@ -83,14 +86,26 @@ class MuseDirect:
         self.sent = set()
         self.stopping = set()
         self.slot = asyncio.Lock()
+        # True while the server stops: unfinished messages are continued by resume().
+        self.closing = False
         # Set by the application when alerts are on.
         self.on_approval = None
         self.alerts = set()
         # Last status of the turn that holds the slot.
         self.activity = ""
 
-    def start(self, task):
-        job = asyncio.create_task(self._run(task))
+    async def resume(self, task, data):
+        """Continue a message after a restart. One that was sent is never sent again."""
+        if data.get("sent"):
+            self.start(task, data)
+        elif data.get("private"):
+            self.start(task)
+        else:
+            # It may come from a group, whose messages must not enter the private chat.
+            await self._fallback(task)
+
+    def start(self, task, sent=None):
+        job = asyncio.create_task(self._run(task, sent))
         self.jobs[task.id] = job
         job.add_done_callback(lambda _: self.jobs.pop(task.id, None))
 
@@ -111,6 +126,7 @@ class MuseDirect:
             pass
 
     async def close(self):
+        self.closing = True
         jobs = [*self.jobs.values(), *self.alerts]
         for job in jobs:
             job.cancel()
@@ -152,15 +168,21 @@ class MuseDirect:
             + routing + PROGRESS_RULE + "\n\nUser message:\n" + task.instructions
         )
 
-    async def _run(self, task):
+    async def _run(self, task, sent=None):
         try:
+            if sent:
+                async with self.slot:
+                    await self._resume_sent(task, sent)
+                return
             if self.roster.live_scope(task.id) == "group":
                 await self._fallback(task)
                 return
+            await self.router.repository.note_delivery(task.id, {"private": True})
             async with self.slot:
                 await self._turn(task)
         except asyncio.CancelledError:
-            await self.router.cancel_task(task.id, "Muse transport interrupted")
+            if not self.closing:
+                await self.router.cancel_task(task.id, "Muse transport interrupted")
             raise
         except Exception as exc:
             logger.warning("Muse WS worker error: %s", type(exc).__name__)
@@ -280,6 +302,15 @@ class MuseDirect:
                 await proc.wait()
         return None
 
+    async def _resume_sent(self, task, turn):
+        self.sent.add(task.id)
+        for delay in RESUME_DELAYS:
+            await asyncio.sleep(delay)
+            if answer := await self._recover(turn):
+                await self.router.submit_task(task.id, "muse", answer)
+                return
+        await self.router.cancel_task(task.id, UNCERTAIN)
+
     async def _turn(self, task):
         start = time.monotonic()
         unit = "muse-turn-" + uuid4().hex
@@ -305,6 +336,8 @@ class MuseDirect:
                 sent = True
                 self.sent.add(task.id)
                 turn["startedAt"] = int(time.time() * 1000)
+                # Saved first: a crash from here on must count as sent.
+                await self.router.repository.note_delivery(task.id, {"sent": True, **turn})
                 proc.stdin.write(payload)
                 if hasattr(proc.stdin, "drain"):
                     await proc.stdin.drain()
@@ -328,7 +361,7 @@ class MuseDirect:
                 else:
                     await self.router.cancel_task(
                         task.id, FAILURES.get(
-                            self.activity, "Muse delivery uncertain. Check Muse before resending.")
+                            self.activity, UNCERTAIN)
                     )
                     await self._refresh_quota()
         finally:
@@ -341,8 +374,11 @@ class MuseDirect:
                     wait = 6 if task.id in self.stopping else 1
                     await asyncio.wait_for(proc.wait(), wait)
                 except TimeoutError:
-                    stop = await asyncio.create_subprocess_exec(
-                        "systemctl", "stop", "--no-block", unit,
-                        stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
-                    )
-                    await stop.wait()
+                    # When the server stops, Muse may finish alone: resume() reads its reply.
+                    # systemd ends the worker by itself.
+                    if not (self.closing and sent):
+                        stop = await asyncio.create_subprocess_exec(
+                            "systemctl", "stop", "--no-block", unit,
+                            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+                        )
+                        await stop.wait()

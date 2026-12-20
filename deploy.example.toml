@@ -1,0 +1,20 @@
+# Copy to deploy.toml, which git ignores. Used by scripts/deploy.py.
+
+# SSH address of the server. Remove both lines to install on this machine.
+address = "root@relay.example.com"
+key = "~/.ssh/id_ed25519"
+
+[[target]]
+name = "server"
+python = "/opt/agentRelay/.venv/bin/python"
+# The first command replaces AgentRelay, the second adds libraries it newly needs.
+install = "/opt/agentRelay/.venv/bin/python -m pip install -q --force-reinstall --no-deps {wheel} && /opt/agentRelay/.venv/bin/python -m pip install -q {wheel}"
+restart = "systemctl restart agentRelay"
+health = "http://127.0.0.1:8200/health"
+
+# A second copy of the gateway, here in the Docker container of OpenBot. Remove it if you have none.
+[[target]]
+name = "openbot"
+container = "openbot"
+python = "/data/agentrelay/.venv/bin/python"
+install = "/data/.local/bin/uv pip install -q -p /data/agentrelay/.venv/bin/python --reinstall-package agentRelay {wheel}"

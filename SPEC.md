@@ -33,16 +33,19 @@ src/agentRelay/
 ├── main.py            # FastAPI app, /mcp mount
 ├── config.py          # Settings from .env
 ├── auth.py            # Bearer tokens and OAuth 2.1 PKCE
-├── acp/               # agentRelay-acp: the OpenMausBot provider
+├── acp/               # agentRelay-acp: the provider for OpenMausBot, OpenBot and other apps
+│   ├── apps.py        # List of chat app adapters
+│   ├── base.py        # What an adapter must provide
 │   ├── gateway.py     # JSON-RPC over stdin/stdout
-│   ├── native.py      # Calls to other OpenMausBot bots
+│   ├── native.py      # OpenMausBot adapter
+│   ├── openbot.py     # OpenBot adapter
 │   ├── roster.py      # Per-turn channel between server and gateway
 │   └── sessions.py    # Saved chat sessions
 ├── api/
 │   ├── routes_tasks.py
 │   └── routes_wake.py # Public wake-up counter for Muse
 ├── bridges/           # One wake-up method per agent
-├── core/              # Schemas, event bus, router
+├── core/              # Agents (agents.py), chat apps (apps.py), schemas, event bus, router
 ├── db/                # SQLite models and repository
 ├── mcp_server/        # MCP tools and MCP Events
 └── ui/
@@ -52,6 +55,7 @@ src/agentRelay/
     ├── routes_ui.py
     └── templates/
 docs/                  # setup.md and troubleshooting.md are generated
+scripts/deploy.py      # Installs one commit on every target
 tests/
 ```
 
@@ -81,6 +85,12 @@ tests/
 - `error_message` (text, nullable)
 - `created_at` (datetime)
 - `updated_at` (datetime)
+
+### `deliveries`
+What must still happen for an open task. Rows are deleted when the task closes.
+- `task_id` (FK → `tasks.id`) and `kind` (PK): `"wake"` retries a failed wake-up, `"reply"` reminds an agent that read the message, `"worker"` marks a message held by the direct Muse or Gemini worker
+- `attempt` (int), `due_at` (datetime, nullable, indexed)
+- `data_json` (JSON): for a worker, whether the message was sent
 
 ### `event_logs`
 - `id` (int, PK autoincrement)

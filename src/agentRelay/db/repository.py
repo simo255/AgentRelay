@@ -5,43 +5,12 @@ from typing import Any
 from uuid import uuid4
 
 from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from agentRelay.core.agents import AGENTS
 from agentRelay.core.schemas import AgentRead, EventLogRead, TaskRead
-from agentRelay.db.models import Agent, EventLog, Task, utc_now
-
-DEFAULT_AGENTS: list[dict[str, str]] = [
-    {
-        "id": "mausbot",
-        "display_name": "OpenMausBot",
-        "connection_mode": "local_hub",
-        "status": "online",
-    },
-    {
-        "id": "dots",
-        "display_name": "OpenAI Dots",
-        "connection_mode": "mcp_push",
-        "status": "idle",
-    },
-    {
-        "id": "duet",
-        "display_name": "Claude Duet",
-        "connection_mode": "mcp_pull",
-        "status": "idle",
-    },
-    {
-        "id": "gemini",
-        "display_name": "Gemini Agent",
-        "connection_mode": "mcp_pull",
-        "status": "idle",
-    },
-    {
-        "id": "muse",
-        "display_name": "Meta Muse",
-        "connection_mode": "mcp_pull",
-        "status": "idle",
-    },
-]
+from agentRelay.db.models import Agent, Delivery, EventLog, Task, utc_now
 
 
 class AgentRelayRepository:
@@ -53,20 +22,19 @@ class AgentRelayRepository:
     async def seed_default_agents(self) -> None:
         """Ensure the core agents exist in the database."""
         async with self._session_factory() as session:
-            for item in DEFAULT_AGENTS:
-                existing = await session.get(Agent, item["id"])
+            for spec in AGENTS.values():
+                existing = await session.get(Agent, spec.id)
                 if existing is None:
                     session.add(
                         Agent(
-                            id=item["id"],
-                            display_name=item["display_name"],
-                            connection_mode=item["connection_mode"],
-                            status=item["status"],
+                            id=spec.id,
+                            display_name=spec.name,
+                            connection_mode=spec.connection_mode,
                             metadata_json={},
                         )
                     )
                 else:
-                    existing.connection_mode = item["connection_mode"]
+                    existing.connection_mode = spec.connection_mode
             await session.commit()
 
     async def list_agents(self) -> list[AgentRead]:
@@ -128,11 +96,14 @@ class AgentRelayRepository:
             return TaskRead.model_validate(row)
 
     async def claim_muse(self, task_id: str) -> bool:
+        """Reserve a chat message for the direct worker, together with its saved delivery."""
         async with self._session_factory() as session:
             res = await session.execute(update(Task).where(
                 Task.id == task_id, Task.to_agent == "muse", Task.status == "queued",
                 Task.context_refs[0].as_string() == "muse_ws",
             ).values(status="dispatched", updated_at=utc_now()))
+            if res.rowcount:
+                await session.merge(Delivery(task_id=task_id, kind="worker"))
             await session.commit()
             return res.rowcount == 1
 
@@ -143,6 +114,8 @@ class AgentRelayRepository:
                 Task.id == task_id, Task.to_agent == "muse", Task.status == "dispatched",
                 Task.context_refs[0].as_string() == "muse_ws",
             ).values(context_refs=[], status="queued", updated_at=utc_now()))
+            if res.rowcount:
+                await session.execute(delete(Delivery).where(Delivery.task_id == task_id))
             await session.commit()
             return res.rowcount == 1
 
@@ -294,9 +267,79 @@ class AgentRelayRepository:
             if (res.rowcount or 0) == 0:
                 await session.rollback()
                 return None
+            if new_status in {"completed", "failed"}:
+                # Nothing is left to deliver.
+                await session.execute(delete(Delivery).where(Delivery.task_id == task_id))
             await session.commit()
             row = await session.get(Task, task_id)
             return TaskRead.model_validate(row) if row else None
+
+    async def add_delivery(
+        self, task_id: str, kind: str, due_at: datetime | None = None
+    ) -> bool:
+        """Save a step that must happen even after a restart. False if it is already planned."""
+        async with self._session_factory() as session:
+            session.add(Delivery(task_id=task_id, kind=kind, due_at=due_at))
+            try:
+                await session.commit()
+            except IntegrityError:
+                return False
+            return True
+
+    async def deliveries(
+        self, kind: str | None = None, *, task_id: str | None = None,
+        due_before: datetime | None = None,
+    ) -> list[Delivery]:
+        async with self._session_factory() as session:
+            stmt = select(Delivery)
+            if kind:
+                stmt = stmt.where(Delivery.kind == kind)
+            if task_id:
+                stmt = stmt.where(Delivery.task_id == task_id)
+            if due_before:
+                stmt = stmt.where(Delivery.due_at <= due_before)
+            return list((await session.execute(stmt.order_by(Delivery.due_at))).scalars())
+
+    async def next_delivery_at(self) -> datetime | None:
+        async with self._session_factory() as session:
+            return await session.scalar(select(func.min(Delivery.due_at)))
+
+    async def claim_delivery(self, row: Delivery, next_at: datetime | None = None) -> bool:
+        """Plan the next attempt, or none, before this one runs, so a crash never repeats it.
+
+        False when the step was postponed or is no longer needed.
+        """
+        same = (Delivery.task_id == row.task_id, Delivery.kind == row.kind,
+                Delivery.attempt == row.attempt, Delivery.due_at == row.due_at)
+        stmt = (
+            update(Delivery).where(*same).values(attempt=row.attempt + 1, due_at=next_at)
+            if next_at else delete(Delivery).where(*same)
+        )
+        async with self._session_factory() as session:
+            res = await session.execute(stmt.execution_options(synchronize_session=False))
+            await session.commit()
+            return res.rowcount == 1
+
+    async def postpone_delivery(self, task_id: str, kind: str, due_at: datetime) -> None:
+        """Move a planned step later, never earlier."""
+        async with self._session_factory() as session:
+            await session.execute(update(Delivery).where(
+                Delivery.task_id == task_id, Delivery.kind == kind, Delivery.due_at < due_at,
+            ).values(due_at=due_at))
+            await session.commit()
+
+    async def note_delivery(self, task_id: str, data: dict[str, Any]) -> None:
+        """Remember how far a direct worker got with a message."""
+        async with self._session_factory() as session:
+            await session.execute(update(Delivery).where(
+                Delivery.task_id == task_id, Delivery.kind == "worker").values(data_json=data))
+            await session.commit()
+
+    async def drop_deliveries(self, kind: str, task_ids: list[str]) -> None:
+        async with self._session_factory() as session:
+            await session.execute(delete(Delivery).where(
+                Delivery.kind == kind, Delivery.task_id.in_(task_ids)))
+            await session.commit()
 
     async def count_pending_tasks_by_agent(self) -> dict[str, int]:
         """Return count of queued/dispatched/in_progress tasks grouped by to_agent."""

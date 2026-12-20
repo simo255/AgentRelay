@@ -9,6 +9,7 @@ import re
 import stat
 import uuid
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 
 import httpx
@@ -31,6 +32,36 @@ WIZ = re.compile(r"window\.WIZ_global_data\s*=\s*")
 SIGNATURE = re.compile(
     r"graphqlSubscriptionChatTransportSubscription[\"']\s*[,:]\s*[\"']([A-Za-z0-9+/=_-]{24,80})[\"']"
 )
+PRELOAD = re.compile(r"<script[^>]*\bdata-bg3-relay-preload\b[^>]*>(.*?)</script>", re.DOTALL)
+
+
+def latest_turn(html):
+    """Return the conversation, request and response IDs of the last message in Gemini Agent.
+
+    Agent has one discussion. A message that does not name the one before it replaces the
+    whole discussion, so nothing may be sent when these IDs are unknown.
+    """
+    streams = {}
+    try:
+        for script in PRELOAD.findall(html):
+            for event in json.loads(script).get("events", []):
+                if event.get("kind") == "chunk":
+                    streams[event["id"]] = streams.get(event["id"], "") + event["chunk"]
+        (thread,) = [text for text in streams.values() if '"monothreadConversationTurns"' in text]
+        (connection,) = [
+            part["data"]["viewer"]["monothreadConversationTurns"] for part in json.loads(thread)
+        ]
+        turns = [edge["node"] for edge in connection["edges"]]
+        if not turns:
+            return "", "", ""
+        last = max(turns, key=lambda turn: int(turn["requestTimestampMicros"]))
+        ids = last["currentTurnIdentifiers"]
+        found = ids["conversationId"], ids["requestId"], last["response"]["selectedResponseId"]
+    except (KeyError, TypeError, ValueError) as exc:
+        raise Rejected("current Agent discussion not found") from exc
+    if not all(isinstance(value, str) and value for value in found):
+        raise Rejected("current Agent discussion not found")
+    return found
 
 
 def encode_varint(value):
@@ -180,18 +211,8 @@ def open_session(path=SESSION_PATH):
         page = client.get(AGENT, follow_redirects=False, timeout=20)
         if page.is_redirect or page.status_code != 200 or str(page.url) != AGENT:
             raise Rejected("saved session cannot open Agent")
-        refreshed, cookies, meta = bootstrap(client, page.text, cookies, session.conversation)
+        conversation, request, response = latest_turn(page.text)
+        refreshed, cookies, meta = bootstrap(client, page.text, cookies, conversation)
         save(path, refreshed, cookies, meta)
         apply_cookies(client, cookies)
-        yield client, refreshed
-        save(path, refreshed, cookies, meta)
-
-
-def remember_conversation(path, conversation):
-    session, cookies, data = load(path)
-    save(
-        path,
-        Session(session.xsrf, session.client_context, session.signature, conversation),
-        cookies,
-        data,
-    )
+        yield client, replace(refreshed, parent_request=request, parent_response=response)

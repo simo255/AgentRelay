@@ -41,3 +41,4 @@ cookies.txt
 cookies.json
 node_modules/
 .agentrelay-gemini/
+deploy.toml

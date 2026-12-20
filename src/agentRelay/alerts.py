@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from agentRelay.core.agents import AGENTS
 from agentRelay.ui.monitor import (
     exchange,
     login_issue,
@@ -22,9 +23,6 @@ from agentRelay.ui.problems import PROBLEMS
 logger = logging.getLogger(__name__)
 
 CHECK_EVERY_SEC = 60
-# Muse only checks its messages every 20 minutes.
-NO_REPLY_SEC = {"muse": 1500}
-DEFAULT_NO_REPLY_SEC = 600
 # A subscription can disappear for a moment while ChatGPT renews it.
 SUBSCRIPTION_GRACE_SEC = 600
 REMIND_SEC = 86400
@@ -79,8 +77,7 @@ class AlertMonitor:
         text = "\n\n".join(alert.text() for alert in alerts)
         # One app is enough: a retry for the other would repeat the alert in the first.
         sent = await asyncio.gather(
-            self.state.bridges["mausbot"].send_alert(text),
-            self.state.openbot_alerts.send_alert(text),
+            *(channel.send_alert(text) for channel in self.state.alert_channels.values()),
         )
         if not any(sent):
             return
@@ -133,7 +130,7 @@ class AlertMonitor:
         now = datetime.now(UTC)
         for task in await self.state.repository.list_tasks(status="pending", limit=100):
             age = now - utc(task.created_at)
-            limit = NO_REPLY_SEC.get(task.to_agent, DEFAULT_NO_REPLY_SEC)
+            limit = AGENTS[task.to_agent].alert_after_sec
             if not timedelta(seconds=limit) <= age <= MAX_TASK_AGE:
                 continue
             events = task_events(task.id, await self.state.repository.events_for_window(task))

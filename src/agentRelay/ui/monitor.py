@@ -7,7 +7,10 @@ from datetime import UTC, datetime
 from statistics import median
 from typing import Any
 
+from agentRelay.core.agents import AGENTS
+from agentRelay.core.apps import OTHER_APPS
 from agentRelay.core.schemas import AgentRead, AgentStatus, AgentSummary
+from agentRelay.mcp_server.events import is_current
 from agentRelay.ui.problems import AGENT_STATES, PROBLEMS, STATES
 
 SLOW_SEC = 120
@@ -16,9 +19,7 @@ ACTIVE_SEC = 300
 EXPIRY_WARNING_SEC = 7 * 86400
 FOLLOW_UPS = ("report on assignment", "downstream room requests have settled")
 # Chat apps other than OpenMausBot. They are not agents: nobody can send them a message.
-APPS = {"openbot": "OpenBot"}
-# The ACP gateway cancels the task when its own deadline passes.
-DEADLINES = {"dots": 900, "muse": 1800, "duet": 180, "gemini": 180}
+APPS = {app.id: app.name for app in OTHER_APPS.values()}
 
 
 def utc(value: datetime) -> datetime:
@@ -30,7 +31,8 @@ def failure(task: Any, total: float) -> str | None:
     if "timeout" in reason or "timed out" in reason:
         return "timeout"
     if "cancel" in reason:
-        return "timeout" if total >= DEADLINES.get(task.to_agent, 900) - 2 else None
+        # The ACP gateway cancels the task when its own deadline passes.
+        return "timeout" if total >= AGENTS[task.to_agent].chat_timeout_sec - 2 else None
     if any(word in reason for word in ("401", "403", "unauthorized", "forbidden")):
         return "auth"
     return "failed"
@@ -116,7 +118,7 @@ def subscription_issue(state: Any) -> str | None:
     if not manager.event_webhook_url:
         if not subs:
             return "no_subscription"
-        if not any(_current(s.refresh_before) for s in subs):
+        if not any(is_current(s) for s in subs):
             return "subscription_expired"
     return None
 
@@ -203,20 +205,14 @@ def agent_issue(agent_id: str, state: Any, has_traffic: bool) -> str | None:
     return None
 
 
-def _current(value: str) -> bool:
-    try:
-        return utc(datetime.fromisoformat(value)) > datetime.now(UTC)
-    except (TypeError, ValueError):
-        return False
-
-
-def openbot_card(tasks: list, state: Any) -> dict[str, Any]:
-    seen = next((utc(t.created_at) for t in tasks if t.app == "openbot"), None)
-    status: AgentStatus = "ready" if state.openbot_alerts.url else "asleep" if seen else (
+def app_card(app_id: str, tasks: list, state: Any) -> dict[str, Any]:
+    seen = next((utc(t.created_at) for t in tasks if t.app == app_id), None)
+    status: AgentStatus = "ready" if getattr(
+        state.alert_channels.get(app_id), "url", "") else "asleep" if seen else (
         "disconnected")
     if seen and (datetime.now(UTC) - seen).total_seconds() < ACTIVE_SEC:
         status = "active"
-    agent = AgentSummary(id="openbot", display_name=APPS["openbot"], connection_mode="local_hub",
+    agent = AgentSummary(id=app_id, display_name=APPS[app_id], connection_mode="local_hub",
                          status=status, last_seen_at=seen)
     return {"agent": agent, "issue": None, "seen": status != "disconnected", "quota": None}
 
@@ -245,13 +241,13 @@ async def overview(state: Any) -> dict[str, Any]:
         issue = agent_issue(agent.id, state, agent.id in traffic) if seen else None
         quota = quota_text(state.bridges["muse"].quota) if agent.id == "muse" else None
         cards.append({"agent": agent, "issue": issue, "seen": bool(seen), "quota": quota})
-    cards.append(openbot_card(tasks, state))
+    cards.extend(app_card(app_id, tasks, state) for app_id in APPS)
     cards.sort(key=lambda c: not c["seen"])
 
     times = [r["total"] for r in rows if r["state"] == "answered"][:20]
     return {
         "rows": rows, "cards": cards,
-        "names": {a.id: a.display_name for a in agents} | APPS,
+        "names": {a.id: a.display_name for a in agents} | APPS, "apps": APPS,
         "problems": PROBLEMS, "states": STATES, "agent_states": AGENT_STATES,
         "active": sum(r["active"] for r in rows),
         "broken": sum(bool(r["problem"]) for r in rows),

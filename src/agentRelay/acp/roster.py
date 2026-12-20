@@ -17,15 +17,15 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+from agentRelay.core.agents import BOT_ID_SETTINGS
+
 if TYPE_CHECKING:
     from agentRelay.core.router import AgentRouter
 
 logger = logging.getLogger(__name__)
-# Set by the server for turns that come from OpenBot, never by a client.
-OPENBOT = "openbot"
+# Bot ID set by the server for turns that arrive by WebSocket, never by a client.
+REMOTE = "remote"
 DENIED = "No matching live OpenMausBot turn"
-# Agents that may use native tools, each through its own dedicated bot.
-BOT_ID_SETTINGS = {"dots": "ZOUDOT_BOT_ID", "muse": "MUSE_BOT_ID", "gemini": "GEMINI_BOT_ID"}
 UNCERTAIN = (
     "The delegation may already have been sent. Do NOT send it again. Tell the user to check "
     "OpenMausBot for it."
@@ -177,17 +177,17 @@ class RosterBroker:
         finally:
             writer.close()
 
-    async def accept_openbot(self, reader, writer) -> None:
-        """Register a turn of OpenBot. The caller has checked the admin token."""
+    async def accept_remote(self, reader, writer) -> None:
+        """Register a turn of an app on another computer, after the admin token was checked."""
         try:
             hello = await asyncio.wait_for(receive(reader), 3)
             seconds = min(float(hello["seconds"]), MAX_TURN_SEC)
             # Clocks of two computers differ, so the deadline is set here.
             b = Binding(
-                hello["task"], uuid4().hex, OPENBOT, hello["agent"], hello["session"],
+                hello["task"], uuid4().hex, REMOTE, hello["agent"], hello["session"],
                 hello["session"], False, time.monotonic() + seconds,
             )
-            if b.valid(OPENBOT):
+            if b.valid(REMOTE):
                 await self.hold(b, reader, writer)
         except (OSError, KeyError, TypeError, ValueError, TimeoutError,
                 asyncio.IncompleteReadError):
@@ -196,7 +196,7 @@ class RosterBroker:
             writer.close()
 
     def allowed(self, b: Binding) -> bool:
-        return b.valid(OPENBOT if b.bot == OPENBOT else self.bots.get(b.agent, ""))
+        return b.valid(REMOTE if b.bot == REMOTE else self.bots.get(b.agent, ""))
 
     async def hold(self, b: Binding, reader, writer) -> None:
         """Keep the channel of one turn until either side closes it."""

@@ -10,8 +10,10 @@ import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import ClassVar
 from uuid import uuid4
 
+from agentRelay.acp.base import Access, ChatAppAdapter, Turn
 from agentRelay.acp.roster import Binding, receive, same_user, send
 
 ROOT = Path.home() / ".openmausbot-server"
@@ -21,9 +23,38 @@ TOOLS = {
     "status": "assignment_status",
 }
 
+_TIME_MARKER = re.compile(
+    r"Current time when this message was sent:[^\n]*\r?\n+",
+    re.IGNORECASE,
+)
+# Passages of other conversations. OpenMausBot removes both markers from the passages themselves.
+_RECALL = re.compile(
+    r"Recalled for this message\b.*?\[end of recalled passages[^\]\n]*\]\s*", re.DOTALL
+)
+
+
+def _strip_preamble(text: str) -> str:
+    """Strip OpenMausBot's internal system prompt preamble when present."""
+    stripped = text.strip()
+    if "Current time when this message was sent:" not in stripped:
+        return stripped
+    matches = list(_TIME_MARKER.finditer(stripped))
+    if not matches:
+        return stripped
+    last_match = matches[-1]
+    prefix = stripped[: last_match.start()]
+    if "OpenMausBot" in prefix or prefix.lstrip().startswith("You are "):
+        remainder = stripped[last_match.end() :].strip()
+        if remainder:
+            return remainder
+    return stripped
+
 
 @dataclass(frozen=True)
 class Native:
+    attach_timeout: ClassVar[float] = 2
+
+    socket: str = field(kw_only=True, default="", repr=False)
     bot: str
     thread: str
     room: bool
@@ -32,7 +63,7 @@ class Native:
     env: dict[str, str] = field(repr=False)
 
     @classmethod
-    def discover(cls, servers: list, bot: str) -> Native | None:
+    def discover(cls, servers: list, bot: str, socket: str = "") -> Native | None:
         if not bot:
             return None
         try:
@@ -59,6 +90,7 @@ class Native:
                 str(node),
                 str(proxy.resolve()),
                 env,
+                socket=socket,
             )
         except (KeyError, TypeError, ValueError, OSError, AttributeError):
             return None
@@ -181,21 +213,22 @@ class Native:
         finally:
             writer.close()
 
-    async def attach(self, path, session, task_id, timeout, current):
+    async def attach(self, turn: Turn) -> asyncio.Task:
+        session = turn.session
         b = Binding(
-            task_id,
+            turn.task_id,
             uuid4().hex,
             self.bot,
             session.target_agent,
             session.session_id,
             self.thread,
             self.room,
-            time.monotonic() + timeout,
+            time.monotonic() + turn.timeout,
         )
 
         def active():
             return (
-                current() is self
+                turn.current() is self
                 and session.active_task_id == b.task
                 and session.target_agent == b.agent
                 and not session.closed
@@ -204,7 +237,7 @@ class Native:
                 and (self.thread, self.room) == (b.thread, b.room)
             )
 
-        reader, writer = await asyncio.open_unix_connection(path)
+        reader, writer = await asyncio.open_unix_connection(self.socket)
         try:
             if not same_user(writer) or not active():
                 raise PermissionError
@@ -215,3 +248,20 @@ class Native:
         except BaseException:
             writer.close()
             raise
+
+
+class MausBotApp(ChatAppAdapter):
+    id = "mausbot"
+
+    def strip(self, text: str) -> str:
+        text = _strip_preamble(text)
+        if time_line := _TIME_MARKER.match(text):
+            text = text[time_line.end() :]
+        if recall := _RECALL.match(text):
+            text = text[recall.end() :]
+        return text
+
+    def connect(self, servers: list, access: Access) -> Native | None:
+        if not access.bot_id or not access.socket_path:
+            return None
+        return Native.discover(servers, access.bot_id, access.socket_path)

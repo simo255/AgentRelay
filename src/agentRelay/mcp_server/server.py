@@ -16,9 +16,11 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from agentRelay.acp.roster import BOT_ID_SETTINGS, RosterBroker
+from agentRelay.acp.roster import RosterBroker
 from agentRelay.auth import current_principal
 from agentRelay.bridges.dots_bridge import PROGRESS_RULE, reply_route, submit_route
+from agentRelay.core.agents import BOT_ID_SETTINGS, normalize_agent
+from agentRelay.core.apps import OTHER_APPS
 from agentRelay.core.clean import is_teammate
 from agentRelay.core.router import AgentRouter, TaskRevised
 from agentRelay.mcp_server.events import MCPEventManager
@@ -57,14 +59,18 @@ def readable_errors(fn):
 def create_mcp_server(router: AgentRouter, roster: RosterBroker | None = None) -> MCPToolsBundle:
     """Create and configure the MCPServer with AgentRelay tools."""
     roster = roster or RosterBroker(router, {})
+    other_apps = "".join(
+        f"Tasks from '{app.id}' come from {app.name}, a chat app like OpenMausBot. Answer them "
+        "with task_submit. The mausbot_* tools then reach its bots. Never use it as `to_agent`.\n"
+        for app in OTHER_APPS.values()
+    )
     mcp = MCPServer(
         name="AgentRelay",
         instructions=(
             "AgentRelay is a bidirectional message/task router between "
             "OpenMausBot ('mausbot'), ChatGPT/OpenAI Dots ('dots'), Claude Duet ('duet'), "
             "Gemini Agent ('gemini') and Meta Muse ('muse').\n"
-            "Tasks from 'openbot' come from OpenBot, a chat app like OpenMausBot. Answer them with "
-            "task_submit. The mausbot_* tools then reach its bots. Never use it as `to_agent`.\n"
+            f"{other_apps}"
             "ROUTING RULES:\n"
             "- For a request to list available OpenMausBot colleagues, use mausbot_list_bots "
             "with the exact task ID and mausbot.turn_id from the matching task_list item. "
@@ -151,10 +157,12 @@ def create_mcp_server(router: AgentRouter, roster: RosterBroker | None = None) -
             if task["id"] in ids:
                 item["progress_required"] = PROGRESS_RULE
             if (
-                task["id"] in ids and task["from_agent"] == "openbot"
+                task["id"] in ids and task["from_agent"] in OTHER_APPS
                 and is_teammate(task["instructions"])
             ):
-                item["reply_required"] = submit_route(task["id"], task["to_agent"])
+                item["reply_required"] = submit_route(
+                    task["id"], task["to_agent"], task["from_agent"]
+                )
             elif task["id"] in ids and (ctx := roster.context(task["id"])):
                 item["mausbot"] = ctx
                 item["reply_required"] = reply_route(
@@ -184,7 +192,10 @@ def create_mcp_server(router: AgentRouter, roster: RosterBroker | None = None) -
         return {
             **data,
             "task_id": task_id,
-            "next_action": "Continue, then answer in this chat." if answers_in_chat(task_id) else (
+            "next_action": (
+                "Ask only the bots the message names, once, with mausbot_coordinate. "
+                "Then answer in this chat."
+            ) if answers_in_chat(task_id) else (
                 "The original conversation is still waiting. "
                 f"Call task_submit NOW with this task_id, agent_id='{agent}' and result "
                 "containing your final answer in the user's language. "
@@ -396,6 +407,21 @@ def build_streamable_http_app(mcp: MCPServer) -> Any:
     )
 
 
+def subscription_agent(requested: Any) -> str:
+    """Return whose messages the caller may subscribe to: its own, or any with the admin token."""
+    principal = current_principal.get()
+    if principal is None:
+        raise PermissionError("Not authenticated")
+    if principal.is_admin:
+        return str(requested or "dots")
+    if requested and (requested == "*" or normalize_agent(str(requested)) != principal.agent_id):
+        raise PermissionError(
+            f"This login belongs to '{principal.agent_id}' and cannot receive the messages of "
+            f"'{requested}'"
+        )
+    return principal.agent_id
+
+
 class MCPEventsMiddleware:
     """ASGI middleware adding MCP Events (capability + events/list|subscribe|unsubscribe)."""
 
@@ -488,7 +514,7 @@ class MCPEventsMiddleware:
             try:
                 sub = await self.event_manager.subscribe_webhook(
                     event_name=event_name,
-                    arguments=arguments,
+                    arguments={"to_agent": subscription_agent(arguments.get("to_agent"))},
                     url=url,
                     secret=secret,
                 )
@@ -515,7 +541,10 @@ class MCPEventsMiddleware:
 
         if method == "events/unsubscribe":
             sub_id = str(params.get("id") or params.get("subscriptionId") or "")
-            removed = self.event_manager.unsubscribe_webhook(sub_id)
+            principal, sub = current_principal.get(), self.event_manager.subscriptions.get(sub_id)
+            removed = bool(
+                principal and sub and (principal.is_admin or principal.agent_id == sub.to_agent)
+            ) and self.event_manager.unsubscribe_webhook(sub_id)
             resp = JSONResponse(
                 {
                     "jsonrpc": "2.0",

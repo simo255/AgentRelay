@@ -19,5 +19,5 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
       - run: pip install -e ".[dev]"
-      - run: ruff check src tests docs
+      - run: ruff check src tests docs scripts
       - run: pytest -q

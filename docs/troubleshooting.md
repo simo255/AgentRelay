@@ -74,7 +74,7 @@ The chat stopped waiting, so this request was closed. If the agent was already w
 
 1. Open the agent's own app and check for an approval request.
 2. Check whether the work was done anyway before sending it again.
-3. For long work, raise ACP_TIMEOUT_SEC. Default: 900 seconds for Dots, 1800 for Muse.
+3. For long work, raise ACP_TIMEOUT_SEC. Default: 900 seconds for Dots and Gemini, 1800 for Muse.
 
 ### Access was refused
 

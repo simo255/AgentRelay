@@ -107,6 +107,27 @@ systemctl enable --now caddy && systemctl reload caddy
 
 ---
 
+### Step 5 — Updates
+
+Do not copy files by hand. From a computer with the repository, copy `deploy.example.toml` to
+`deploy.toml` once, then:
+
+```bash
+python scripts/deploy.py --check     # what differs from HEAD, changes nothing
+python scripts/deploy.py             # install HEAD everywhere
+python scripts/deploy.py --ref REF   # install another commit, for example to go back
+```
+
+It builds one wheel from the commit and refuses uncommitted changes. It then installs the wheel on
+the server and on every other gateway copy, compares each file and waits for `/health` to report
+the new version, such as `0.1.0+g1a2b3c4d5e6f`. If a step fails on a target, it puts back that
+target's previous version. Backups stay in `deploy-backups`, next to each virtualenv.
+
+It does not change `.env`, systemd or the Muse worker (`muse-ws.cjs`). Gateway processes that are
+already running keep the old code until their app starts new ones.
+
+---
+
 ## 3. Automated Post-Deployment Verification Script
 
 Run these checks from an external machine to validate HTTPS, zero `307` redirects, OAuth discovery, and MCP 2.0 Events:
@@ -189,8 +210,12 @@ Then connect each agent with [docs/setup.md](docs/setup.md). To let bots ask eac
 5. **`task_list` Defaults to `status="pending"`:**
    When `DotsBridge.wake()` pushes a `task.assigned` event, the task transitions to `status="dispatched"`. `task_list` therefore defaults to `status="pending"` (`queued`, `dispatched`, `in_progress`) so Dot immediately sees dispatched tasks upon waking up.
 6. **`agent_id` Alias Normalization:**
-   LLMs frequently pass `"chatgpt"`, `"openai"`, or `"openmausbot"`. `AgentRouter._normalize_agent()` maps these aliases to canonical IDs (`dots`, `mausbot`, `duet`, `gemini`, `muse`), and `MCPServer(instructions=...)` steers models toward `task_assign` for messaging.
+   LLMs frequently pass `"chatgpt"`, `"openai"`, or `"openmausbot"`. `normalize_agent()` in `core/agents.py`, where every agent is defined once, maps these aliases to canonical IDs (`dots`, `mausbot`, `duet`, `gemini`, `muse`), and `MCPServer(instructions=...)` steers models toward `task_assign` for messaging.
 7. **Multi-Host OAuth Metadata:**
    `auth.py` dynamically resolves `Host` / `X-Forwarded-Proto` for `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, and `/.well-known/openid-configuration`.
 8. **`TimeoutStopSec=5` in `systemd`:**
    The `/ui/stream` SSE endpoint keeps connections open; without `TimeoutStopSec=5`, `systemctl restart agentRelay` stalls for 30 seconds before killing Uvicorn.
+9. **Delivery state lives in the database:**
+   Wake-up retries, reminders and messages held by a direct worker are rows of `deliveries`, and `AgentRouter.start()` continues them after a restart. Never keep such state only in memory. A message marked `sent` is never sent again: Muse's reply is read from its history, and Gemini's is reported as uncertain.
+10. **Subscriptions belong to a login:**
+   `events/subscribe` only accepts the agent of the caller's own token, except with the admin token. Subscribing again to the same address replaces the old subscription, and an expired one receives nothing.
