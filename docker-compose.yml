@@ -1,10 +1,15 @@
 services:
-  agentRelay:
+  # Lowercase: Docker names the image after the service and refuses capitals.
+  agentrelay:
     build: .
-    container_name: agentRelay
+    container_name: agentrelay
     restart: unless-stopped
     env_file:
       - .env
+    environment:
+      # Believe the proxies below about the visitor's address, so that wrong passwords are counted
+      # per visitor. Only private networks: port 8000 is not open to the internet.
+      FORWARDED_ALLOW_IPS: 127.0.0.1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
@@ -14,18 +19,18 @@ services:
   # Run with: docker compose --profile cloudflared up -d
   cloudflared:
     image: cloudflare/cloudflared:latest
-    container_name: agentRelay-cloudflared
+    container_name: agentrelay-cloudflared
     profiles: ["cloudflared"]
     restart: unless-stopped
-    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN}
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN:-}
     depends_on:
-      - agentRelay
+      - agentrelay
 
   # Optional Caddy reverse-proxy profile for HTTPS :443 on a VPS with a domain
   # Run with: docker compose --profile caddy up -d
   caddy:
     image: caddy:2-alpine
-    container_name: agentRelay-caddy
+    container_name: agentrelay-caddy
     profiles: ["caddy"]
     environment:
       HUB_DOMAIN: ${RELAY_DOMAIN:-${HUB_DOMAIN:-localhost}}
@@ -38,7 +43,7 @@ services:
       - caddy_data:/data
       - caddy_config:/config
     depends_on:
-      - agentRelay
+      - agentrelay
 
 volumes:
   caddy_data:

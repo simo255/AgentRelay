@@ -10,7 +10,7 @@ from contextlib import suppress
 from datetime import UTC, timedelta
 from typing import TYPE_CHECKING, Any
 
-from agentRelay.core.agents import AGENTS, normalize_agent
+from agentRelay.core.agents import AGENTS, GEMINI_NOT_STOPPED, normalize_agent
 from agentRelay.core.clean import clean_message, clean_title
 from agentRelay.core.event_bus import EventBus
 from agentRelay.core.schemas import (
@@ -38,6 +38,7 @@ WAKE_RETRY_DELAYS = (5.0, 30.0, 120.0, 300.0)
 # Before trying again when the database cannot be read.
 DELIVERY_ERROR_SEC = 5.0
 
+CANCELLED = "Cancelled by ACP client"
 # Closed only because nobody answered in time. These still accept a reply.
 CHAT_TIMEOUT = "Timed out: the chat stopped waiting"
 NO_ANSWER = "Timed out: no reply after two reminders"
@@ -496,7 +497,7 @@ class AgentRouter:
     async def cancel_task(
         self,
         task_id: str,
-        reason: str = "Cancelled by ACP client",
+        reason: str = CANCELLED,
     ) -> TaskRead | None:
         """Cancel an active task without triggering origin webhooks."""
         async with self._get_task_lock(task_id):
@@ -505,6 +506,10 @@ class AgentRouter:
                 return None
             if existing.status in {"completed", "failed"}:
                 return existing
+            if (self.gemini_direct and reason == CANCELLED and existing.to_agent == "gemini"
+                    and existing.status == "in_progress"
+                    and task_id in self.gemini_direct.jobs):
+                reason = GEMINI_NOT_STOPPED
             updated = await self.repository.transition_task_status(
                 task_id=task_id,
                 allowed_from={"queued", "dispatched", "in_progress"},

@@ -14,6 +14,8 @@ from agentRelay.auth import AuthenticatedPrincipal
 from agentRelay.bridges import muse_direct
 from agentRelay.bridges.gemini_bridge import GeminiDirect
 from agentRelay.bridges.muse_direct import MuseDirect
+from agentRelay.core.agents import GEMINI_NOT_STOPPED
+from agentRelay.core.router import CANCELLED
 from agentRelay.main import create_app
 
 ADMIN = AuthenticatedPrincipal("admin", is_admin=True)
@@ -213,7 +215,12 @@ async def test_cancelled_gemini_request_keeps_its_turn(app_instance):
     second = await repo.create_task("mausbot", "gemini", "t", "second")
     direct.start(first)
     await asyncio.to_thread(started.wait, 5)
-    await router.cancel_task(first.id)
+    # Only a message that Gemini received gets the warning that it may still finish.
+    assert (await router.cancel_task(first.id)).error_message == GEMINI_NOT_STOPPED
+    waiting = await repo.create_task("mausbot", "gemini", "t", "waiting")
+    direct.start(waiting)
+    await asyncio.sleep(0)
+    assert (await router.cancel_task(waiting.id)).error_message == CANCELLED
     direct.start(second)
     await asyncio.sleep(0.1)
     assert order == ["first"] and direct.slot.locked()

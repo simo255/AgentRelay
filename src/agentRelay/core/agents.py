@@ -65,6 +65,12 @@ AGENTS: dict[str, AgentSpec] = {
     )
 }
 
+# Reason of a message stopped from the chat after Gemini received it. The gateway shows it too.
+GEMINI_NOT_STOPPED = (
+    "Cancelled in the chat, but AgentRelay cannot stop Gemini: it may still finish this request. "
+    "Check AgentRelay's discussion in the Gemini phone app."
+)
+
 # Agents that a chat can talk to. OpenMausBot is where the chats are.
 CHAT_AGENTS = tuple(key for key in AGENTS if key != "mausbot")
 BOT_ID_SETTINGS = {s.id: s.bot_id_setting for s in AGENTS.values() if s.bot_id_setting}

@@ -9,7 +9,7 @@
 </header>
 {% if x.problem %}<section class="problem"><h3>{{ problems[x.problem].title }}</h3>{{ fix(problems[x.problem]) }}
 <a href="#setup/{{ t.to_agent if t.to_agent in ['dots','muse'] else 'openmausbot' }}">Open the setup steps</a></section>
-{% elif x.state=='stopped' %}<p class="note">{{ states['stopped'][1] }}</p>{% endif %}
+{% elif x.state=='stopped' %}<p class="note">{{ x.task.error_message if x.task.error_message==gemini_not_stopped else states['stopped'][1] }}</p>{% endif %}
 
 <section class="talk">
 <div class="message from"><b>{{ sender }}</b><pre>{{ t.instructions }}</pre></div>

@@ -19,7 +19,7 @@ from agentRelay import __version__
 from agentRelay.acp.apps import connect_tools, message_text
 from agentRelay.acp.base import Access, ChatTools, Turn
 from agentRelay.acp.sessions import ACPSession, ACPSessionStore
-from agentRelay.core.agents import AGENTS, BOT_ID_SETTINGS, CHAT_AGENTS
+from agentRelay.core.agents import AGENTS, BOT_ID_SETTINGS, CHAT_AGENTS, GEMINI_NOT_STOPPED
 from agentRelay.core.apps import app_from_client
 
 logger = logging.getLogger(__name__)
@@ -193,16 +193,20 @@ class ACPGateway:
 
     async def _cancel_relay_task(
         self, client: httpx.AsyncClient, task_id: str, reason: str | None = None
-    ) -> None:
+    ) -> str | None:
+        """Close the message. Return the reason saved by the server."""
         try:
-            await client.post(
+            response = await client.post(
                 f"{self.base_url}/api/tasks/{task_id}/cancel",
                 params={"reason": reason} if reason else None,
                 headers=self._headers(),
                 timeout=10.0,
             )
+            response.raise_for_status()
+            return response.json().get("error_message")
         except Exception as exc:
             logger.warning("Failed to cancel relay task %s: %s", task_id, exc)
+            return None
 
     async def _steer(self, client: httpx.AsyncClient, session: ACPSession,
                      req_id: Any, text: str) -> None:
@@ -394,8 +398,8 @@ class ACPGateway:
             await self._reply(req_id, {"stopReason": "end_turn"})
         except asyncio.CancelledError:
             self._cancel_requested.add(sid)
-            if task_id:
-                await self._cancel_relay_task(client, task_id)
+            if task_id and await self._cancel_relay_task(client, task_id) == GEMINI_NOT_STOPPED:
+                await self._emit_text_chunk(sid, GEMINI_NOT_STOPPED)
             await self._reply(req_id, {"stopReason": "cancelled"})
         except Exception as exc:
             if task_id:

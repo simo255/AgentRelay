@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
@@ -542,3 +543,44 @@ async def test_steer_after_read(client, app_instance, tmp_path):
     await asyncio.wait_for(worker, 3)
     assert sent[-2]["params"]["update"]["content"]["text"] == "15"
     assert sent[-1]["id"] == 1
+
+
+async def test_stopping_gemini_warns_in_the_chat(
+    client: httpx.AsyncClient, app_instance, tmp_path: Path
+) -> None:
+    from agentRelay.bridges.gemini_bridge import GeminiDirect
+    from agentRelay.core.agents import GEMINI_NOT_STOPPED
+
+    router = app_instance.state.router
+    direct = router.gemini_direct = GeminiDirect(router, str(tmp_path / "session.json"))
+    direct.session_path.write_text("{}", encoding="utf-8")
+    router.bridges["gemini"].direct = direct
+    started, release = threading.Event(), threading.Event()
+    direct._deliver = lambda prompt: started.set() or release.wait(5) or "late"
+    sent: list[dict[str, Any]] = []
+
+    async def writer(obj: dict[str, Any]) -> None:
+        sent.append(obj)
+
+    gw = ACPGateway(
+        base_url="http://testserver", token="test-secret-token", default_target="gemini",
+        timeout_sec=30, session_store=ACPSessionStore(tmp_path / "acp.json"), write_line=writer,
+    )
+    await gw.handle_message({"id": 1, "method": "session/new", "params": {}}, client)
+    sid = sent[-1]["result"]["sessionId"]
+    await gw.handle_message({"id": 2, "method": "session/prompt", "params": {
+        "sessionId": sid, "prompt": [{"type": "text", "text": "Long work"}]}}, client)
+    try:
+        assert await asyncio.to_thread(started.wait, 5)
+        await gw.handle_message(
+            {"method": "session/cancel", "params": {"sessionId": sid}}, client)
+        await asyncio.gather(*gw._inflight_prompts.values(), return_exceptions=True)
+    finally:
+        release.set()
+    # The warning must come before the turn ends, or the chat app drops it.
+    assert sent[-2]["params"]["update"]["content"]["text"] == GEMINI_NOT_STOPPED
+    assert sent[-1]["result"]["stopReason"] == "cancelled"
+    task = (await router.repository.list_tasks(agent_id="gemini"))[0]
+    page = await client.get(f"/ui/partials/exchange/{task.id}", auth=(
+        "test-ui-user", "test-admin-password"))
+    assert page.status_code == 200 and "Gemini phone app" in page.text

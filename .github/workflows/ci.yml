@@ -23,3 +23,12 @@ jobs:
       - run: pip install -e ".[dev]"
       - run: ruff check src tests docs scripts
       - run: pytest -q
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sed "s/change-me[a-z-]*/$(openssl rand -hex 24)/" .env.example > .env
+      - run: RELAY_DOMAIN=localhost docker compose --profile caddy up -d --build
+      - run: curl -fsSk --retry 30 --retry-delay 2 --retry-all-errors https://localhost/health
+      - if: failure()
+        run: docker compose --profile caddy logs

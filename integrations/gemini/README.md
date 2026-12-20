@@ -31,4 +31,5 @@ To turn the connection off, empty `GEMINI_SESSION_PATH` and restart AgentRelay.
 
 - AgentRelay uses a Gemini discussion of its own, shared by every chat that reaches Gemini through it. See [how a Gemini conversation works](../../docs/gemini-conversations.md).
 - If delivery is uncertain, the message is reported as uncertain and is not sent again.
+- Stopping a chat does not stop Gemini. If Gemini already has the message, it may still finish the work, and the chat says so. Its late answer is not shown in the chat, and your next message waits until Gemini is done.
 - The production code is in `src/agentRelay/bridges/gemini_*.py`. Apart from the sign-in, this folder holds development probes and their tests. Their results are in [EXPERIMENTS.md](EXPERIMENTS.md).

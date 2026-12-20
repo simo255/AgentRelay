@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import html
+import ipaddress
 import json
 import logging
 import secrets
@@ -35,6 +36,24 @@ _basic_scheme = HTTPBasic(auto_error=False)
 DEFAULT_ACCESS_TOKEN_TTL = 2592000  # 30 days
 OAUTH_RATE_LIMIT_MAX = 10
 OAUTH_RATE_LIMIT_WINDOW_SEC = 60.0
+RATE_BUCKETS_MAX = 1000
+
+
+def client_key(request: Request) -> str:
+    """Address to count attempts by. One IPv6 user owns a whole /64, so it counts as one."""
+    host = request.client.host if request.client else "unknown"
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return host
+    if address.version == 6 and not address.ipv4_mapped:
+        return str(ipaddress.ip_network((int(address), 64), strict=False))
+    return host
+
+
+def same_secret(given: str, expected: str) -> bool:
+    # compare_digest refuses text with accents, which anyone can type in a password field.
+    return secrets.compare_digest(given.encode(), expected.encode())
 
 
 @dataclass(frozen=True)
@@ -177,16 +196,22 @@ class AuthManager:
         except Exception as exc:
             logger.warning("Failed to save OAuth state to %s: %s", self._state_path, exc)
 
-    def check_rate_limit(self, key: str) -> bool:
-        """Sliding-window rate limiter returning False if limit exceeded."""
-        now = time.monotonic()
-        bucket = self._rate_buckets[key]
-        cutoff = now - OAUTH_RATE_LIMIT_WINDOW_SEC
+    def limit_reached(self, key: str) -> bool:
+        """True if this key used all its attempts of the last minute."""
+        cutoff = time.monotonic() - OAUTH_RATE_LIMIT_WINDOW_SEC
+        if len(self._rate_buckets) > RATE_BUCKETS_MAX:
+            for old in [k for k, b in self._rate_buckets.items() if not b or b[-1] < cutoff]:
+                del self._rate_buckets[old]
+        bucket = self._rate_buckets.get(key, ())
         while bucket and bucket[0] < cutoff:
             bucket.popleft()
-        if len(bucket) >= OAUTH_RATE_LIMIT_MAX:
+        return len(bucket) >= OAUTH_RATE_LIMIT_MAX
+
+    def check_rate_limit(self, key: str) -> bool:
+        """Count one attempt. False, and not counted, if the limit is reached."""
+        if self.limit_reached(key):
             return False
-        bucket.append(now)
+        self._rate_buckets[key].append(time.monotonic())
         return True
 
     @property
@@ -408,8 +433,7 @@ def create_oauth_router(auth_manager: AuthManager) -> APIRouter:
 
     @router.post("/oauth/register", status_code=201)
     async def register_client(request: Request) -> dict[str, Any]:
-        client_ip = request.client.host if request.client else "unknown"
-        if not auth_manager.check_rate_limit(f"register:{client_ip}"):
+        if not auth_manager.check_rate_limit(f"register:{client_key(request)}"):
             raise HTTPException(status_code=429, detail="Rate limit exceeded")
 
         body = await request.json()
@@ -511,12 +535,11 @@ def create_oauth_router(auth_manager: AuthManager) -> APIRouter:
         agent_id: str = Form(""),
         admin_password: str = Form(...),
     ) -> RedirectResponse:
-        client_ip = request.client.host if request.client else "unknown"
-        if not auth_manager.check_rate_limit(f"authorize:{client_ip}"):
+        if not auth_manager.check_rate_limit(f"authorize:{client_key(request)}"):
             raise HTTPException(status_code=429, detail="Rate limit exceeded")
 
         expected = auth_manager.settings.hub_oauth_admin_password
-        if not expected or not secrets.compare_digest(admin_password, expected):
+        if not expected or not same_secret(admin_password, expected):
             raise HTTPException(status_code=403, detail="Invalid admin password")
 
         bound_agent = (
@@ -599,6 +622,7 @@ async def require_api_auth(
 
 
 async def require_ui_auth(
+    request: Request,
     basic: HTTPBasicCredentials | None = Depends(_basic_scheme),
     bearer: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
     auth_manager: AuthManager = Depends(get_auth_manager),
@@ -615,14 +639,18 @@ async def require_ui_auth(
 
     expected_user = settings.ui_username
     expected_pass = settings.ui_password or settings.hub_oauth_admin_password
-    if (
-        basic is not None
-        and expected_user
-        and expected_pass
-        and secrets.compare_digest(basic.username, expected_user)
-        and secrets.compare_digest(basic.password, expected_pass)
-    ):
-        return AuthenticatedPrincipal(agent_id="admin", is_admin=True)
+    if basic is not None and expected_user and expected_pass:
+        key = f"ui:{client_key(request)}"
+        # Checked before the password: a right guess must not get through during the wait.
+        if auth_manager.limit_reached(key):
+            raise HTTPException(
+                status_code=429,
+                detail="Too many wrong passwords. Wait one minute, then try again.",
+                headers={"Retry-After": str(int(OAUTH_RATE_LIMIT_WINDOW_SEC))},
+            )
+        if same_secret(basic.username, expected_user) & same_secret(basic.password, expected_pass):
+            return AuthenticatedPrincipal(agent_id="admin", is_admin=True)
+        auth_manager.check_rate_limit(key)
 
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,

@@ -218,6 +218,32 @@ async def test_oauth_register_rate_limiting(client: httpx.AsyncClient) -> None:
     assert limited.status_code == 429
 
 
+async def test_wrong_dashboard_passwords_are_limited(app_instance) -> None:
+    def browser(ip):
+        return httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app_instance, client=(ip, 1)),
+            base_url="http://testserver")
+
+    good, bad = ("test-ui-user", "test-admin-password"), ("test-ui-user", "wrong-password")
+    async with browser("2001:db8::1") as guesser, browser("2001:db8::2") as same_network, \
+            browser("203.0.113.9") as owner:
+        # A visit without a password, or with the right one, is not an attempt.
+        for _ in range(12):
+            assert (await guesser.get("/ui")).status_code == 401
+            assert (await guesser.get("/ui", auth=good)).status_code == 200
+        for _ in range(10):
+            assert (await guesser.get("/ui", auth=bad)).status_code == 401
+        blocked = await guesser.get("/ui", auth=good)
+        assert blocked.status_code == 429 and blocked.headers["retry-after"] == "60"
+        assert (await same_network.get("/ui", auth=good)).status_code == 429
+        assert (await owner.get("/ui", auth=good)).status_code == 200
+        # The wait ends by itself.
+        for bucket in app_instance.state.auth_manager._rate_buckets.values():
+            for i in range(len(bucket)):
+                bucket[i] -= 61
+        assert (await guesser.get("/ui", auth=good)).status_code == 200
+
+
 async def test_unknown_oauth_client_must_choose_an_agent(client, app_instance) -> None:
     verifier = "v" * 64
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())

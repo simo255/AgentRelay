@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from statistics import median
 from typing import Any
 
-from agentRelay.core.agents import AGENTS
+from agentRelay.core.agents import AGENTS, GEMINI_NOT_STOPPED
 from agentRelay.core.apps import OTHER_APPS
 from agentRelay.core.schemas import AgentRead, AgentStatus, AgentSummary
 from agentRelay.mcp_server.events import is_current
@@ -248,7 +248,8 @@ async def overview(state: Any) -> dict[str, Any]:
     return {
         "rows": rows, "cards": cards,
         "names": {a.id: a.display_name for a in agents} | APPS, "apps": APPS,
-        "problems": PROBLEMS, "states": STATES, "agent_states": AGENT_STATES,
+        "problems": PROBLEMS, "states": STATES, "gemini_not_stopped": GEMINI_NOT_STOPPED,
+        "agent_states": AGENT_STATES,
         "active": sum(r["active"] for r in rows),
         "broken": sum(bool(r["problem"]) for r in rows),
         "median": median(times) if times else None, "sample": len(times),
@@ -266,5 +267,5 @@ async def detail(state: Any, task: Any) -> dict[str, Any]:
     return {
         "x": exchange(task, events, datetime.now(UTC)), "consulted": list(consulted.values()),
         "names": {a.id: a.display_name for a in agents} | APPS,
-        "problems": PROBLEMS, "states": STATES,
+        "problems": PROBLEMS, "states": STATES, "gemini_not_stopped": GEMINI_NOT_STOPPED,
     }
