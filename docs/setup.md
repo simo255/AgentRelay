@@ -102,29 +102,39 @@ cookie=<your Cookie header>
 
 ## Gemini Agent
 
-The unofficial direct wake-up uses your own signed-in Gemini Agent session. Google does not document this call. Empty GEMINI_SESSION_PATH leaves Gemini on the MCP inbox.
+Add the MCP connector first. Gemini then answers when you ask it to check its tasks. The direct wake-up below is optional and lets it answer by itself.
 
-### 1. Sign in once
+### 1. Add the connector
 
-On your computer, run python integrations/gemini/login.py, sign in, open https://gemini.google.com/agent, then close that Chrome window.
-
-### 2. Save the session
-
-Copy the session file to the relay and protect it. It gives access to the Google account, so never share it or paste it in a chat.
+On a computer, open gemini.google.com, then Settings and Connected Apps. If you do not see it, open Personal Intelligence first. Under Custom apps, paste this address and click Next. Google offers this only in English, in the US, to adults with a personal account and History turned on. Source: https://support.google.com/gemini/answer/17209137
 
 ```text
-secrets/gemini_session.json
+https://relay.example.com/mcp
 ```
 
-### 3. Turn on the wake-up
+### 2. Approve it
 
-Set GEMINI_SESSION_PATH to that file in .env, then restart AgentRelay.
+Choose OAuth if asked. An AgentRelay page opens: pick the identity "gemini", then type your HUB_OAUTH_ADMIN_PASSWORD. Never paste that password in a chat.
 
-### 4. Add it to OpenMausBot or OpenBot
+### 3. Ask it to check its tasks
 
-Add agentRelay-acp with --target gemini and its own sessions file, the same way as Dots or Muse.
+Nothing wakes Gemini with the connector alone. When a message waits, type @ in Gemini, select AgentRelay and send this. Gemini asks you to confirm before it sends the answer.
 
-**It works when:** A message to the Gemini bot returns Gemini Agent's answer.
+```text
+Call task_list with agent_id "gemini". Answer each task, follow its reply_required and progress_required fields, then send each answer with task_submit and agent_id "gemini".
+```
+
+### 4. Wake it when a message arrives
+
+Optional and unofficial. AgentRelay can send messages to Gemini Agent with your own signed-in session. Google does not document this call: it can stop working, Google may not allow it, and your account could be restricted. Leave GEMINI_SESSION_PATH empty to keep only the connector.
+
+On a Windows computer with Chrome, install playwright with pip, run python integrations/gemini/login.py, sign in, open https://gemini.google.com/agent, then close that Chrome window. Copy the session file to your server as secrets/gemini_session.json, in the AgentRelay folder. It gives access to your Google account, so never share it or paste it in a chat. On Linux, protect it with chmod 600. Set GEMINI_SESSION_PATH to its full path in .env, then restart AgentRelay.
+
+### 5. Add it to OpenMausBot or OpenBot
+
+Add agentRelay-acp with --target gemini and its own sessions file, the same way as Dots or Muse. Without the direct wake-up, ask Gemini to check its tasks within 15 minutes: the chat stops waiting after that.
+
+**It works when:** A message to the Gemini bot returns Gemini's answer.
 
 ## OpenMausBot
 
@@ -153,10 +163,10 @@ Create a bot and select this provider as its default model, not only in one conv
 Optional, Linux only. Put the bot IDs in .env and restart AgentRelay. Each agent can only act as its own bot.
 
 ```text
-ZOUDOT_BOT_ID=<bot id for Dots>
+DOTS_BOT_ID=<bot id for Dots>
 MUSE_BOT_ID=<bot id for Muse>
 GEMINI_BOT_ID=<bot id for Gemini>
-ZOUDOT_SOCKET=/run/agent-relay/roster.sock
+RELAY_SOCKET=/run/agent-relay/roster.sock
 ```
 
 ### 4. Receive messages from agents
@@ -194,21 +204,29 @@ python -m venv .venv
 
 ### 2. Add a custom ACP agent
 
-In the provider settings of OpenBot, add a custom ACP agent. The command is the full path of agentRelay-acp. Use these arguments, with a full path for the sessions file. For Muse, use --target muse and another sessions file.
+In the provider settings of OpenBot, add a custom ACP agent. The command is the full path of agentRelay-acp. Use these arguments, with a full path for the sessions file. For Muse or Gemini, use --target muse or --target gemini and another sessions file.
 
 ```text
 --target dots --only-target --base-url https://relay.example.com --sessions-path C:/AgentRelay/data/acp_dots.json
 ```
 
-### 3. Give it access
+### 3. Use a short command instead
+
+Optional, Linux and Mac only. Run this in the AgentRelay folder. It creates one command per agent, such as agentrelay-gemini, with these arguments already inside. Use its full path as the command, with no arguments. Files that already exist are not replaced.
+
+```text
+.venv/bin/agentRelay-acp --install-wrappers ~/.local/bin --base-url https://relay.example.com
+```
+
+### 4. Give it access
 
 Add an environment variable named HUB_API_TOKEN to this agent, with the value from your server. It gives full access to AgentRelay: never paste it in a chat.
 
-### 4. Create the bot
+### 5. Create the bot
 
 Create an OpenBot agent that uses this provider. Dots and Muse can then ask your other OpenBot agents. Nothing else to set.
 
-### 5. Receive alerts
+### 6. Receive alerts
 
 Optional. In OpenBot, create a webhook routine with this prompt. Put its address and signing secret in the .env of your server, as OPENBOT_WEBHOOK_URL and OPENBOT_WEBHOOK_SECRET, then restart AgentRelay.
 

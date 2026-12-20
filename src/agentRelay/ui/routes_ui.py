@@ -13,7 +13,7 @@ from fastapi.templating import Jinja2Templates
 
 from agentRelay.auth import require_ui_auth, resolve_base_url
 from agentRelay.ui.monitor import detail, overview, utc
-from agentRelay.ui.setup_guide import guides
+from agentRelay.ui.setup_guide import BOT_GUIDE, guides
 
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 templates.env.filters["iso"] = lambda dt: utc(dt).isoformat()
@@ -27,6 +27,7 @@ async def dashboard_page(request: Request) -> HTMLResponse:
     state = request.app.state
     await state.bridges["muse"].refresh_quota()
     ctx = await overview(state)
+    ctx["bot_guide"] = BOT_GUIDE
     # Show the address used to open the dashboard: a server can have several names.
     ctx["guides"] = guides(resolve_base_url(
         dict(request.headers.raw), request.url.scheme, state.auth_manager.base_url

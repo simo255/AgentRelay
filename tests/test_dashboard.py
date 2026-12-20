@@ -10,6 +10,7 @@ from sqlalchemy import update
 
 from agentRelay.db.models import Agent, Task
 from agentRelay.ui.problems import PROBLEMS
+from agentRelay.ui.setup_guide import BOT_GUIDE
 
 
 @pytest.fixture
@@ -110,6 +111,8 @@ async def test_setup_shows_the_address_in_use(client):
     )
     assert "https://other.example.com/mcp" in response.text
     assert "https://other.example.com/wake/muse" in response.text
+    assert f'href="{BOT_GUIDE}"' in response.text
+    assert (Path(__file__).parents[1] / BOT_GUIDE.split("/blob/main/")[1]).is_file()
 
 
 async def test_missing_exchange(client):

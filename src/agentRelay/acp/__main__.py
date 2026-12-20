@@ -12,7 +12,10 @@ from pathlib import Path
 from agentRelay import __version__
 from agentRelay.acp.gateway import ACPGateway
 from agentRelay.acp.sessions import ACPSessionStore
+from agentRelay.acp.wrappers import install_wrappers
 from agentRelay.core.agents import AGENTS, BOT_ID_SETTINGS, CHAT_AGENTS
+
+WINDOWS = os.name == "nt"
 
 
 def _load_env_file(path: str) -> dict[str, str]:
@@ -76,6 +79,13 @@ def build_parser() -> argparse.ArgumentParser:
         default=os.environ.get("ACP_SESSIONS_PATH", "./data/acp_sessions.json"),
         help="Path to persistent ACP session JSON store",
     )
+    parser.add_argument(
+        "--install-wrappers",
+        metavar="FOLDER",
+        help="Create one command per agent in FOLDER, such as agentrelay-gemini, then exit. "
+        "They keep --base-url, --env-file and --timeout, and store their sessions in the folder "
+        "of --sessions-path. Existing files are not replaced. Linux and Mac only",
+    )
     return parser
 
 
@@ -97,7 +107,31 @@ def resolve_runtime_options(argv: list[str] | None = None) -> tuple[argparse.Nam
     return args, base_url, token
 
 
+def _install_wrappers(argv: list[str] | None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if WINDOWS:
+        parser.error("--install-wrappers is for Linux and Mac. On Windows, use the full path of "
+                     "agentRelay-acp with --target")
+    if args.token:
+        parser.error("a token is not written in a wrapper. Put HUB_API_TOKEN in a private file "
+                     "and use --env-file, or set it as an environment variable of the agent")
+    if args.env_file and not Path(args.env_file).expanduser().is_file():
+        parser.error(f"--env-file not found: {args.env_file}")
+    created, kept = install_wrappers(
+        args.install_wrappers, Path(args.sessions_path).parent, args.base_url or "",
+        args.env_file, args.timeout,
+    )
+    for path in created:
+        print(f"Created {path}")
+    for path in kept:
+        print(f"Kept    {path} (already there, not changed)")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
+    if build_parser().parse_args(argv).install_wrappers:
+        return _install_wrappers(argv)
     # Keep stdout strictly reserved for ACP JSON-RPC NDJSON frames
     logging.basicConfig(
         level=logging.INFO,
@@ -109,9 +143,11 @@ def main(argv: list[str] | None = None) -> int:
     retention_days = int(os.environ.get("RETENTION_DAYS") or env.get("RETENTION_DAYS") or 90)
     store = ACPSessionStore(path=args.sessions_path, retention_days=retention_days)
     bot_setting = BOT_ID_SETTINGS.get(args.target, "")
+    bot_id = os.getenv(bot_setting, env.get(bot_setting, "")) if bot_setting else ""
+    socket_path = os.getenv("RELAY_SOCKET", env.get("RELAY_SOCKET", ""))
     gateway = ACPGateway(
-        bot_id=os.getenv(bot_setting, env.get(bot_setting, "")) if bot_setting else "",
-        socket_path=os.getenv("ZOUDOT_SOCKET", env.get("ZOUDOT_SOCKET", "")),
+        bot_id=bot_id,
+        socket_path=socket_path,
         base_url=base_url,
         token=token,
         default_target=args.target,

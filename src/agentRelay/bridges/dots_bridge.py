@@ -27,7 +27,7 @@ def submit_route(task_id: str, agent: str, sender: str) -> str:
 
 def reply_route(scope: str, agent: str = "dots", sender: str = "mausbot") -> str:
     """Sent once per turn, in task_list. The wake event only points there."""
-    name, app = ("Meta", "Muse") if agent == "muse" else ("ZouDot", "Dots")
+    name, app = ("Meta", "Muse") if agent == "muse" else ("Dots", "Dots")
     return (
         f"{name} request from a {scope} {app_name(sender)} thread. "
         "Answer directly with task_submit, "
@@ -67,7 +67,7 @@ class DotsBridge(BaseAgentBridge):
                 scope = self.live_scope(task.id)
                 if scope:
                     instructions = (
-                        f"New ZouDot request ({scope}). Read task_id={task.id} in task_list "
+                        f"New Dots request ({scope}). Read task_id={task.id} in task_list "
                         "and follow its reply_required.\n"
                         f"Incoming message:\n{task.instructions}"
                     )

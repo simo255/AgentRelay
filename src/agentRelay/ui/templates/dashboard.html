@@ -27,6 +27,7 @@
 <main data-page="setup" class="page" hidden>
 <h1>Setup</h1>
 <p class="lead">AgentRelay passes messages between OpenMausBot or OpenBot and your cloud agents. Connect each one once.</p>
+<p class="lead">Prefer help? A bot that can run commands can install AgentRelay or its gateway for you. <a href="{{ bot_guide }}" target="_blank" rel="noopener">Read the guide and copy its prompt</a></p>
 <div class="scroll">{% include 'diagram.svg' %}</div>
 <div class="tabs" role="group" aria-label="Choose what to connect">{% for g in guides %}<a href="#setup/{{ g.id }}">{{ g.name }}</a>{% endfor %}</div>
 {% for g in guides %}<section class="guide" data-guide="{{ g.id }}" hidden><h2>{{ g.name }}</h2><p>{{ g.intro }}</p>

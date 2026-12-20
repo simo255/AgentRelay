@@ -1,9 +1,13 @@
 """Application configuration loaded from environment variables."""
 
 from functools import lru_cache
+from urllib.parse import urlparse
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "testserver"})
+_WEAK_VALUES = frozenset({"admin", "password", "secret", "changeme", "change-me", "123456", "test"})
 
 
 class Settings(BaseSettings):
@@ -13,6 +17,7 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        populate_by_name=True,
     )
 
     # Core Hub
@@ -32,10 +37,10 @@ class Settings(BaseSettings):
     retention_days: int = Field(default=90, ge=0)
 
     # OpenMausBot
-    zoudot_bot_id: str = ""
+    dots_bot_id: str = ""
     muse_bot_id: str = ""
     gemini_bot_id: str = ""
-    zoudot_socket: str = ""
+    relay_socket: str = ""
     mausbot_mcp_url: str = ""
     mausbot_webhook_url: str = ""
     mausbot_webhook_secret: str = ""
@@ -58,6 +63,45 @@ class Settings(BaseSettings):
     dots_mcp_events_enabled: bool = True
     dots_event_webhook_url: str = ""
     mcp_subscriptions_path: str = "./data/mcp_subscriptions.json"
+
+    def is_local(self) -> bool:
+        """Return True when configured for a local or test host."""
+        host = (urlparse(self.hub_base_url).hostname or "").lower()
+        return host in _LOCAL_HOSTS
+
+    def validate_secrets(self) -> None:
+        """Refuse placeholder values everywhere and weak/empty secrets on non-local hosts."""
+        errors: list[str] = []
+        checks: list[tuple[str, str, int]] = [
+            ("HUB_API_TOKEN", self.hub_api_token, 16),
+            ("HUB_OAUTH_ADMIN_PASSWORD", self.hub_oauth_admin_password, 12),
+        ]
+        if self.ui_auth_enabled:
+            checks.append(("UI_USERNAME", self.ui_username, 1))
+            checks.append(("UI_PASSWORD", self.ui_password, 12))
+
+        local = self.is_local()
+        for name, value, min_len in checks:
+            stripped = value.strip()
+            lowered = stripped.lower()
+            if "change-me" in lowered:
+                errors.append(f"{name} still uses a placeholder 'change-me' value")
+                continue
+            if local:
+                continue
+            if not stripped:
+                errors.append(f"{name} must not be empty")
+            elif lowered in _WEAK_VALUES:
+                errors.append(f"{name} uses a weak default value")
+            elif len(stripped) < min_len:
+                errors.append(f"{name} must be at least {min_len} characters")
+
+        if errors:
+            raise RuntimeError(
+                "Invalid security configuration:\n- " + "\n- ".join(errors)
+                + "\nGenerate strong values with: "
+                "python -c \"import secrets; print(secrets.token_urlsafe(32))\""
+            )
 
 
 @lru_cache(maxsize=1)

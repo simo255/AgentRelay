@@ -25,10 +25,12 @@ free -h && df -h /
 
 ```bash
 mkdir -p /opt/agentRelay/data /opt/agentRelay/secrets
+id -u agentrelay >/dev/null 2>&1 || useradd --system --home-dir /opt/agentRelay --shell /usr/sbin/nologin agentrelay
 # Copy the repository into /opt/agentRelay, then:
 python3 -m venv /opt/agentRelay/.venv || (apt-get update && apt-get install -y python3-venv && python3 -m venv /opt/agentRelay/.venv)
 /opt/agentRelay/.venv/bin/pip install --upgrade pip -q
 /opt/agentRelay/.venv/bin/pip install -q /opt/agentRelay
+chown -R agentrelay:agentrelay /opt/agentRelay
 ```
 
 ### Step 2 — Generate `/opt/agentRelay/.env` (`chmod 600`)
@@ -70,7 +72,8 @@ After=network.target
 
 [Service]
 Type=simple
-User=root
+User=agentrelay
+Group=agentrelay
 WorkingDirectory=/opt/agentRelay
 EnvironmentFile=/opt/agentRelay/.env
 ExecStart=/opt/agentRelay/.venv/bin/uvicorn agentRelay.main:app --host 127.0.0.1 --port 8200
@@ -130,59 +133,13 @@ already running keep the old code until their app starts new ones.
 
 ## 3. Automated Post-Deployment Verification Script
 
-Run these checks from an external machine to validate HTTPS, zero `307` redirects, OAuth discovery, and MCP 2.0 Events:
+Run the built-in verifier from your machine to validate HTTPS, zero `307` redirects, OAuth discovery, and MCP 2.0 Events:
 
-```python
-import httpx
-
-BASE = "https://<PUBLIC_HOST>"
-TOKEN = "<HUB_API_TOKEN>"
-HDR = {
-    "Authorization": f"Bearer {TOKEN}",
-    "Accept": "application/json, text/event-stream",
-}
-
-assert httpx.get(f"{BASE}/health", timeout=15).status_code == 200
-assert httpx.get(f"{BASE}/.well-known/oauth-protected-resource", timeout=15).status_code == 200
-assert httpx.get(f"{BASE}/.well-known/openid-configuration", timeout=15).status_code == 200
-
-# /mcp without trailing slash must NOT return 307
-unauth = httpx.post(
-    f"{BASE}/mcp",
-    json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
-    follow_redirects=False,
-)
-assert unauth.status_code == 401
-
-# MCP 2.0 server/discover must advertise events: {}
-disc = httpx.post(
-    f"{BASE}/mcp",
-    headers={**HDR, "MCP-Protocol-Version": "2026-07-28", "mcp-method": "server/discover"},
-    json={
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "server/discover",
-        "params": {
-            "_meta": {
-                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-                "io.modelcontextprotocol/clientCapabilities": {},
-            }
-        },
-    },
-    follow_redirects=False,
-)
-assert disc.status_code == 200
-assert "events" in disc.json()["result"]["capabilities"]
-
-# events/list must expose task.assigned
-ev = httpx.post(
-    f"{BASE}/mcp",
-    headers=HDR,
-    json={"jsonrpc": "2.0", "id": 2, "method": "events/list"},
-)
-assert ev.status_code == 200
-assert ev.json()["result"]["events"][0]["name"] == "task.assigned"
-print("ALL CHECKS PASSED")
+```bash
+python scripts/verify_install.py --base-url https://<PUBLIC_HOST> --token "$HUB_API_TOKEN"
+# Add --roundtrip to also send, read, and reply to a test task between two agents.
+# Or run an isolated local check with no server:
+python scripts/verify_install.py --smoke
 ```
 
 Verify the ACP Gateway CLI is installed and responds to `initialize` on stdin/stdout:

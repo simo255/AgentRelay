@@ -29,9 +29,9 @@ async def smoke(agent):
             mcp_subscriptions_path=str(root / "subs.json"),
             oauth_state_path=str(root / "oauth.json"),
             dots_mcp_events_enabled=False,
-            zoudot_bot_id="ivy" if agent == "dots" else "",
+            dots_bot_id="ivy" if agent == "dots" else "",
             muse_bot_id="ivy" if agent == "muse" else "",
-            zoudot_socket=sock,
+            relay_socket=sock,
         )
         app = create_app(cfg)
         sent = []
@@ -155,10 +155,10 @@ m.run()
             await asyncio.gather(*gw._inflight_prompts.values())
             assert sent[-1]["result"]["stopReason"] == "end_turn"
 
-            # OpenMausBot resumes ZouDot with the colleague's report as an ordinary prompt.
+            # OpenMausBot resumes Dots with the colleague's report as an ordinary prompt.
             report = "[From @Peer (bot) · report on assignment as_1: done · information only]\nOK"
             clock = "Current time when this message was sent: Monday, 2026-12-14 10:00 UTC.\n\n"
-            prompt = "You are ZouDot, an OpenMausBot bot.\n\n" + clock + report
+            prompt = "You are Dots, an OpenMausBot bot.\n\n" + clock + report
             await gw.handle_message(
                 {
                     "method": "session/prompt",

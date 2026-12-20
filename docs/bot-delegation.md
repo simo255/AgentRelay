@@ -1,7 +1,7 @@
-# Native tools for ZouDot and Muse: roster and delegation
+# Native tools for Dots and Muse: roster and delegation
 
-The text below describes ZouDot. Muse works the same way through its own bot, set with
-`MUSE_BOT_ID` and a provider using `--target muse`. Both share `ZOUDOT_SOCKET`. Each agent
+The text below describes Dots. Muse works the same way through its own bot, set with
+`MUSE_BOT_ID` and a provider using `--target muse`. Both share `RELAY_SOCKET`. Each agent
 can only use turns of its own bot. Gemini Agent too, with `GEMINI_BOT_ID`, `--target gemini` and the direct
 wake-up (`GEMINI_SESSION_PATH`).
 
@@ -9,8 +9,8 @@ Run a single AgentRelay server and the ACP gateway under the same trusted Linux 
 Set both values in the service environment and the gateway's --env-file.
 
 ```dotenv
-ZOUDOT_BOT_ID=<internal OpenMausBot bot ID>
-ZOUDOT_SOCKET=/run/agent-relay/roster.sock
+DOTS_BOT_ID=<internal OpenMausBot bot ID>
+RELAY_SOCKET=/run/agent-relay/roster.sock
 ```
 
 Use the dedicated provider with `--target dots`. The ID locks that provider to Dots,
@@ -39,7 +39,7 @@ and read counts. No colleague names or native credentials are needed for diagnos
 
 ## Delegation
 
-`mausbot_coordinate` hands a question or work to 1-4 colleagues as ZouDot, and
+`mausbot_coordinate` hands a question or work to 1-4 colleagues as Dots, and
 `mausbot_assignment_status` reads its progress. Dots is told to delegate only when the
 message explicitly asks for another bot.
 
@@ -49,7 +49,7 @@ message explicitly asks for another bot.
   nothing is resent.
 - A turn allows 4 delegations and 12 native calls. OpenMausBot's own reach, level and loop rules
   still apply.
-- Dots ends its turn after delegating. OpenMausBot resumes ZouDot with the report, which reaches
+- Dots ends its turn after delegating. OpenMausBot resumes Dots with the report, which reaches
   Dots as a new task with a new turn ID.
 
 The server and gateway halves must be the same version. Restart both when updating.

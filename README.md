@@ -46,18 +46,26 @@ sequenceDiagram
     R->>O: The reply, in your chat
 ```
 
-## Supported agents
+## Supported agents (stable / MCP)
 
 | Agent | How it wakes up | Own bot in OpenMausBot |
 | :--- | :--- | :--- |
 | OpenAI Dots | Push (MCP Events) | Yes |
-| Meta Muse | MCP watch and scheduled checks, with optional on-demand WebSocket delivery | Yes |
 | OpenMausBot | Incoming webhook | It is the home of your bots |
 | OpenBot | Receives alerts by webhook | It can be the home of your bots too |
-| Gemini | Direct wake-up with your signed-in Agent session, or inbox if that file is empty | Yes, once the session file is set |
-| Claude Duet | You ask it to check its tasks | Experimental |
 
-To connect Gemini Agent, sign in once with the dedicated Chrome profile in `integrations/gemini`, then set `GEMINI_SESSION_PATH` to that session file and restart AgentRelay. The relay then wakes [Gemini Agent](https://gemini.google.com/agent) when a task arrives and returns the Agent reply. Empty `GEMINI_SESSION_PATH` keeps the old inbox: add a [custom app](https://support.google.com/gemini/answer/17209137) and ask Gemini to check its tasks.
+## Experimental / unofficial integrations
+
+| Agent | How it wakes up | Status |
+| :--- | :--- | :--- |
+| Meta Muse | MCP watch and scheduled checks, with optional on-demand WebSocket delivery | Optional, unofficial wake-up |
+| Gemini | Direct wake-up with your signed-in Agent session, or MCP inbox if empty | Optional, unofficial wake-up |
+| Claude Duet | You ask it to check its tasks | Experimental (MCP inbox) |
+
+To connect Gemini Agent directly, sign in once with a [dedicated Chrome profile](integrations/gemini/README.md), then set `GEMINI_SESSION_PATH` to that session file and restart AgentRelay. The relay then wakes [Gemini Agent](https://gemini.google.com/agent) when a task arrives and returns the Agent reply. With an empty `GEMINI_SESSION_PATH`, [add the MCP connector](docs/setup.md#gemini-agent) and ask Gemini to check its tasks.
+
+> [!WARNING]
+> **The direct Muse and Gemini connections are optional and unofficial.** They use your own signed-in web session through calls that Meta and Google do not document. They can stop working at any time, Meta or Google may not allow them, and your account could be restricted. The session files give access to your accounts, so keep them private. Both connections are off by default: leave `MUSE_SESSION_PATH` and `GEMINI_SESSION_PATH` empty to use only MCP.
 
 ## Try it on your computer
 
@@ -75,6 +83,12 @@ uvicorn agentRelay.main:app --port 8000
 
 Open <http://localhost:8000/ui> and sign in with `UI_USERNAME` and `UI_PASSWORD`.
 
+To verify a complete two-agent round-trip exchange locally without configuring any external agent:
+
+```bash
+python scripts/verify_install.py --smoke
+```
+
 ## Run it on a server
 
 Cloud agents need a public **HTTPS** address. Two options:
@@ -89,7 +103,7 @@ Set `HUB_BASE_URL=https://relay.example.com` in `.env` first, and open ports 80 
 
 **Directly on Linux, with systemd and Caddy**
 
-Best if OpenMausBot runs on the same server: the dedicated bots and bot-to-bot messages need it. Follow [AGENTS.md](AGENTS.md), or give that file to your AI coding agent.
+Best if OpenMausBot runs on the same server: the dedicated bots and bot-to-bot messages need it. Follow [AGENTS.md](AGENTS.md), or [let a bot install it](docs/install-with-a-bot.md) from OpenBot, OpenMausBot or a coding app.
 
 ## Connect your agents
 
@@ -97,7 +111,8 @@ The **Setup** page of the dashboard shows the steps with your own address filled
 
 1. [OpenAI Dots](docs/setup.md#openai-dots)
 2. [Meta Muse](docs/setup.md#meta-muse) and [optional WebSocket delivery and wake-up](docs/muse-browser.md)
-3. [OpenMausBot](docs/setup.md#openmausbot) or [OpenBot](docs/setup.md#openbot), or both
+3. [Gemini](docs/setup.md#gemini-agent)
+4. [OpenMausBot](docs/setup.md#openmausbot) or [OpenBot](docs/setup.md#openbot), or both
 
 **Muse sleeps when idle.** By default, a scheduled check restarts its MCP watch. On Linux with systemd, a single owner can enable a temporary WebSocket client to wake Muse and deliver private messages directly. These messages share the account's primary conversation. Recognized group messages use MCP. The relay can fall back to the browser and MCP before sending. It never automatically replays a message if delivery is uncertain.
 
@@ -131,6 +146,7 @@ Dots and Muse receive instructions from messages. Their prompts forbid risky act
 
 | Document | Content |
 | :--- | :--- |
+| [docs/install-with-a-bot.md](docs/install-with-a-bot.md) | Let a bot install AgentRelay, with a prompt |
 | [docs/setup.md](docs/setup.md) | Connect each agent, with prompts |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | Every problem and its fix |
 | [docs/bot-delegation.md](docs/bot-delegation.md) | How bots ask each other, and the limits |

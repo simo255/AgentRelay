@@ -31,7 +31,7 @@ async def run(root):
         hub_oauth_admin_password=secrets.token_urlsafe(), ui_password=secrets.token_urlsafe(),
         database_url="sqlite+aiosqlite:///:memory:", files_path=str(root / "files"),
         oauth_state_path=str(root / "oauth"), mcp_subscriptions_path=str(root / "subs"),
-        muse_ws_bundle="", muse_session_path="", zoudot_socket="", mausbot_webhook_url="",
+        muse_ws_bundle="", muse_session_path="", relay_socket="", mausbot_webhook_url="",
         openbot_webhook_url="", dots_event_webhook_url="", alerts_enabled=False,
     ))
     router = app.state.router

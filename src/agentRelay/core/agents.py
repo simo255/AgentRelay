@@ -32,7 +32,7 @@ AGENTS: dict[str, AgentSpec] = {
             connection_mode="mcp_push",
             # Dots can start several minutes after being woken.
             chat_timeout_sec=900,
-            bot_id_setting="ZOUDOT_BOT_ID",
+            bot_id_setting="DOTS_BOT_ID",
             login_hosts=("chatgpt.com", "openai.com"),
         ),
         AgentSpec(

@@ -135,6 +135,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        cfg.validate_secrets()
         await init_db(engine, session_factory)
         jobs = [asyncio.create_task(close_abandoned_chats(agent_router))]
         if cfg.retention_days:
@@ -144,7 +145,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             jobs.append(asyncio.create_task(monitor.run()))
             if agent_router.muse_direct:
                 agent_router.muse_direct.on_approval = monitor.approval_needed
-        async with mcp_bundle.server.session_manager.run(), roster.listen(cfg.zoudot_socket):
+        async with mcp_bundle.server.session_manager.run(), roster.listen(cfg.relay_socket):
             try:
                 await agent_router.start()
                 yield
