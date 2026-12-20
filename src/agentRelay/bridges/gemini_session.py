@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import os
 import re
 import stat
@@ -15,6 +16,8 @@ from pathlib import Path
 import httpx
 
 from agentRelay.bridges.gemini_transport import AGENT, ORIGIN, Rejected, Session, SignedOut
+
+logger = logging.getLogger(__name__)
 
 XSRF_URL = ORIGIN + "/_/BardChatUi/graphql/xsrfToken"
 DEFAULT_BL = "boq_gemini-web-uiserver_20261120.16_p0"
@@ -198,8 +201,37 @@ def apply_cookies(client, cookies):
         )
 
 
+def renewed_cookies(client, cookies):
+    """The cookies as Google last set them. It replaces the short-lived ones as it answers."""
+    known = {(item["name"], item["domain"], item.get("path") or "/"): item for item in cookies}
+    current = []
+    for cookie in client.cookies.jar:
+        item = known.get((cookie.name, cookie.domain, cookie.path)) or {
+            "name": cookie.name,
+            "domain": cookie.domain,
+            "path": cookie.path,
+            "secure": cookie.secure,
+            "httpOnly": cookie.has_nonstandard_attr("HttpOnly"),
+        }
+        current.append({**item, "value": cookie.value})
+    try:
+        return google_cookies(current)
+    except Rejected:
+        # Never replace a login that works with one that lacks its main cookies.
+        return cookies
+
+
+def _content(path):
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
 @contextmanager
 def open_session(path=SESSION_PATH):
+    path = Path(path)
+    on_disk = _content(path)
     _, cookies, _ = load(path)
     conversation, request, response = load_thread(path)
     with httpx.Client(trust_env=False, headers={"User-Agent": UA}, timeout=30) as client:
@@ -210,11 +242,34 @@ def open_session(path=SESSION_PATH):
         if page.status_code != 200 or str(page.url) != AGENT:
             raise Rejected("saved session cannot open Agent")
         refreshed, cookies, meta = bootstrap(client, page.text, cookies)
-        save(path, refreshed, cookies, meta)
-        apply_cookies(client, cookies)
-        yield client, replace(
-            refreshed,
-            conversation=conversation,
-            parent_request=request,
-            parent_response=response,
-        )
+
+        def keep():
+            nonlocal on_disk
+            # The user may have signed in again meanwhile: their new file wins.
+            if _content(path) == on_disk:
+                save(path, refreshed, renewed_cookies(client, cookies), meta)
+                on_disk = _content(path)
+
+        keep()
+        try:
+            yield client, replace(
+                refreshed,
+                conversation=conversation,
+                parent_request=request,
+                parent_response=response,
+            )
+        except SignedOut:
+            raise
+        except BaseException:
+            _keep_quietly(keep)
+            raise
+        else:
+            _keep_quietly(keep)
+
+
+def _keep_quietly(keep):
+    """The message was already sent, so a file error here must not hide its result."""
+    try:
+        keep()
+    except OSError as exc:
+        logger.warning("Gemini session not saved: %s", type(exc).__name__)
