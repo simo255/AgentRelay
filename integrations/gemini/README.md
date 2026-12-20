@@ -29,6 +29,10 @@ To turn the connection off, empty `GEMINI_SESSION_PATH` and restart AgentRelay.
 
 ## Good to know
 
+- The relay checks the login when a message arrives. If Google shows a signed-out page, it tries Google's unofficial RotateCookies endpoint once and checks the Agent page again if cookies were returned. It never retries a sent message. There is no background polling.
+- A successful rotation response does not guarantee a working login. If the Agent page still requires sign-in, sign in again and replace the server session file. Keep the separate thread file.
+- New exports keep cookie expiration times (Unix seconds). Older files lack this information until cookies are replaced. INFO logs show cookie names and expiry changes without values.
+
 - AgentRelay uses a Gemini discussion of its own, shared by every chat that reaches Gemini through it. See [how a Gemini conversation works](../../docs/gemini-conversations.md).
 - If delivery is uncertain, the message is reported as uncertain and is not sent again.
 - Stopping a chat does not stop Gemini. If Gemini already has the message, it may still finish the work, and the chat says so. Its late answer is not shown in the chat, and your next message waits until Gemini is done.

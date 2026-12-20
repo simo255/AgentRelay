@@ -8,9 +8,11 @@ import logging
 import os
 import re
 import stat
+import time
 import uuid
 from contextlib import contextmanager
 from dataclasses import replace
+from http.cookiejar import Cookie
 from pathlib import Path
 
 import httpx
@@ -126,6 +128,9 @@ def google_cookies(cookies):
         value = item.get("value")
         if domain not in {"google.com", "gemini.google.com"} or not name or value is None:
             continue
+        expires = item.get("expires")
+        if expires is not None and expires != -1 and expires <= time.time():
+            continue
         kept.append(
             {
                 "name": name,
@@ -134,6 +139,7 @@ def google_cookies(cookies):
                 "path": item.get("path") or "/",
                 "secure": bool(item.get("secure", True)),
                 "httpOnly": bool(item.get("httpOnly", False)),
+                "expires": None if expires == -1 else expires,
             }
         )
     names = {item["name"] for item in kept}
@@ -196,22 +202,31 @@ def load(path=SESSION_PATH):
 
 def apply_cookies(client, cookies):
     for item in cookies:
-        client.cookies.set(
-            item["name"], item["value"], domain=item["domain"], path=item.get("path") or "/"
-        )
+        domain = item["domain"]
+        expires = item.get("expires")
+        if expires == -1:
+            expires = None
+        client.cookies.jar.set_cookie(Cookie(
+            version=0, name=item["name"], value=item["value"], port=None,
+            port_specified=False, domain=domain, domain_specified=domain.startswith("."),
+            domain_initial_dot=domain.startswith("."), path=item.get("path") or "/",
+            path_specified=True, secure=item.get("secure", True), expires=expires,
+            discard=expires is None, comment=None, comment_url=None,
+            rest={"HttpOnly": None} if item.get("httpOnly") else {},
+        ))
 
 
 def renewed_cookies(client, cookies):
     """The cookies as Google last set them. It replaces the short-lived ones as it answers."""
-    known = {(item["name"], item["domain"], item.get("path") or "/"): item for item in cookies}
     current = []
     for cookie in client.cookies.jar:
-        item = known.get((cookie.name, cookie.domain, cookie.path)) or {
+        item = {
             "name": cookie.name,
             "domain": cookie.domain,
             "path": cookie.path,
             "secure": cookie.secure,
             "httpOnly": cookie.has_nonstandard_attr("HttpOnly"),
+            "expires": cookie.expires,
         }
         current.append({**item, "value": cookie.value})
     try:
@@ -228,6 +243,36 @@ def _content(path):
         return None
 
 
+def _bootstrap_page(client, cookies):
+    page = client.get(AGENT, follow_redirects=False, timeout=20)
+    if page.is_redirect:
+        raise SignedOut("Google sign-in required")
+    if page.status_code != 200 or str(page.url) != AGENT:
+        raise Rejected("saved session cannot open Agent")
+    return bootstrap(client, page.text, cookies)
+
+
+def _refresh(client, cookies):
+    try:
+        return _bootstrap_page(client, cookies)
+    except SignedOut:
+        # Discard cookies from the signed-out page. Never retry a user message.
+        client.cookies.clear()
+        apply_cookies(client, cookies)
+        response = client.post(
+            "https://accounts.google.com/RotateCookies",
+            headers={"Origin": "https://accounts.google.com", "Content-Type": "application/json"},
+            content='[000,"-0000000000000000000"]',
+            follow_redirects=False, timeout=15,
+        )
+        logger.info("Gemini rotation status=%s cookies=%s", response.status_code,
+                    [c.name for c in response.cookies.jar
+                     if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", c.name)])
+        if response.status_code != 200 or not response.cookies:
+            raise
+        return _bootstrap_page(client, cookies)
+
+
 @contextmanager
 def open_session(path=SESSION_PATH):
     path = Path(path)
@@ -236,21 +281,22 @@ def open_session(path=SESSION_PATH):
     conversation, request, response = load_thread(path)
     with httpx.Client(trust_env=False, headers={"User-Agent": UA}, timeout=30) as client:
         apply_cookies(client, cookies)
-        page = client.get(AGENT, follow_redirects=False, timeout=20)
-        if page.is_redirect:
-            raise SignedOut("Google sign-in required")
-        if page.status_code != 200 or str(page.url) != AGENT:
-            raise Rejected("saved session cannot open Agent")
-        refreshed, cookies, meta = bootstrap(client, page.text, cookies)
+        refreshed, cookies, meta = _refresh(client, cookies)
 
-        def keep():
-            nonlocal on_disk
+        def keep(stage="answer"):
+            nonlocal on_disk, cookies
             # The user may have signed in again meanwhile: their new file wins.
             if _content(path) == on_disk:
-                save(path, refreshed, renewed_cookies(client, cookies), meta)
+                updated = renewed_cookies(client, cookies)
+                save(path, refreshed, updated, meta)
+                for item in updated:
+                    if item not in cookies and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", item["name"]):
+                        logger.info("Gemini cookie updated stage=%s name=%s expires=%s",
+                                    stage, item["name"], item["expires"])
+                cookies = updated
                 on_disk = _content(path)
 
-        keep()
+        keep("login")
         try:
             yield client, replace(
                 refreshed,

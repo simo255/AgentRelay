@@ -34,6 +34,7 @@ def google(tmp_path, monkeypatch):
         answer = []
         html = PAGE
         seen = []
+        rotate = []
 
     fake = Google()
     fake.seen = []
@@ -41,6 +42,12 @@ def google(tmp_path, monkeypatch):
 
     def handler(request):
         fake.seen.append((request.url.path, request.headers.get("cookie", "")))
+        if request.url.path == "/RotateCookies" and fake.rotate:
+            assert request.url.host == "accounts.google.com"
+            assert "COMPASS" not in request.headers.get("cookie", "")
+            fake.html = PAGE
+            fake.page = []
+            return httpx.Response(200, headers=[("set-cookie", c) for c in fake.rotate])
         if request.url.path == "/agent":
             return httpx.Response(
                 200, text=fake.html, headers=[("set-cookie", c) for c in fake.page])
@@ -109,6 +116,36 @@ def test_signed_out_page_leaves_the_file_alone(google):
         with gemini_session.open_session(google.path):
             pass
     assert google.path.read_bytes() == before
+    assert [p for p, _ in google.seen] == ["/agent", "/RotateCookies"]
+
+
+def test_rotate_only_before_sending_and_save_expiry(google, caplog):
+    caplog.set_level("INFO")
+    google.html = 'window.WIZ_global_data = {"cfb2h":"bl"};'
+    google.page = [renew("bad")]
+    google.rotate = [renew("private-renewal") + "; Max-Age=3600"]
+    with gemini_session.open_session(google.path) as (client, _):
+        ask(client)
+    assert [p for p, _ in google.seen] == [
+        "/agent", "/RotateCookies", "/agent", "/_/BardChatUi/graphql/xsrfToken", "/send"
+    ]
+    assert "private-renewal" in google.seen[-1][1]
+    assert "private-renewal" not in caplog.text
+    assert "name=__Secure-1PSIDTS" in caplog.text
+    _, cookies, _ = gemini_session.load(google.path)
+    assert next(c for c in cookies if c["name"] == "__Secure-1PSIDTS")["expires"] > 0
+
+
+def test_expiry_from_browser_and_session_cookies(google):
+    items = [dict(LOGIN[0], expires=4102444800), dict(LOGIN[1], expires=-1),
+             dict(LOGIN[2], expires=1)]
+    gemini_session.save(google.path, Session("x", "c", "s"), items, {})
+    with gemini_session.open_session(google.path):
+        pass
+    assert len(google.seen) == 2
+    assert "1PSIDTS" not in google.seen[0][1]
+    _, cookies, _ = gemini_session.load(google.path)
+    assert [c["expires"] for c in cookies] == [4102444800, None]
 
 
 def test_main_cookies_removed_by_google_are_not_lost(google):

@@ -5,10 +5,19 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import httpx
-from playwright.sync_api import sync_playwright
-
 from direct import AGENT, Rejected
-from session import HOME, PROFILE, SESSION_PATH, UA, apply_cookies, bootstrap, google_cookies, save
+from playwright.sync_api import sync_playwright
+from session import (
+    HOME,
+    PROFILE,
+    SESSION_PATH,
+    UA,
+    apply_cookies,
+    bootstrap,
+    google_cookies,
+    renewed_cookies,
+    save,
+)
 
 WAIT_SEC = 300
 CHROME = Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe")
@@ -74,6 +83,7 @@ def _harvest(profile, session_path):
             with httpx.Client(trust_env=False, headers={"User-Agent": UA}) as client:
                 apply_cookies(client, kept)
                 session, kept, meta = bootstrap(client, html, kept)
+                kept = renewed_cookies(client, kept)
             save(session_path, session, kept, meta)
             browser.close()
     finally:
@@ -122,6 +132,6 @@ if __name__ == "__main__":
         else:
             login()
     except Rejected as exc:
-        raise SystemExit(str(exc))
+        raise SystemExit(str(exc)) from None
     except Exception as exc:
         raise SystemExit(f"sign-in failed: {type(exc).__name__}") from None

@@ -3,9 +3,17 @@ import json
 
 import httpx
 import pytest
-
 from direct import Rejected, Session
-from session import bootstrap, client_context, google_cookies, parse_wiz, save, load
+from session import (
+    bootstrap,
+    client_context,
+    google_cookies,
+    load,
+    load_thread,
+    parse_wiz,
+    save,
+    save_thread,
+)
 
 
 def test_parse_wiz_and_reject_signed_out():
@@ -79,8 +87,10 @@ def test_session_roundtrip(tmp_path):
         {"name": "__Secure-1PSID", "value": "a", "domain": ".google.com", "path": "/"},
         {"name": "__Secure-3PSID", "value": "b", "domain": ".google.com", "path": "/"},
     ]
-    save(path, Session("xsrf", "ctx", "sig", "conv"), cookies, {"bl": "bl", "locale": "en"})
+    save_thread(path, "conv", "request", "response")
+    save(path, Session("xsrf", "ctx", "sig"), cookies, {"bl": "bl", "locale": "en"})
     session, loaded, data = load(path)
-    assert session.conversation == "conv" and data["bl"] == "bl"
+    assert load_thread(path) == ("conv", "request", "response")
+    assert session.xsrf == "xsrf" and data["bl"] == "bl"
     assert json.loads(path.read_text(encoding="utf-8"))["cookies"][0]["name"] == "__Secure-1PSID"
     assert loaded[1]["value"] == "b"
