@@ -25,6 +25,8 @@ TIMEOUT_SEC = 10.0
 AWAKE_SEC = 20.0
 # No poll this long after a successful wake-up means that its watch no longer runs.
 ANSWER_SEC = 120.0
+QUOTA_SEC = 1800.0
+QUOTA_RETRY_SEC = 300.0
 
 
 class MuseBridge(InboxBridge):
@@ -45,7 +47,8 @@ class MuseBridge(InboxBridge):
         # Last successful usage snapshot. Refreshed at most every 30 minutes, after a Muse turn
         # or when the dashboard is opened.
         self.quota: dict | None = None
-        self.quota_at = 0.0
+        self.quota_due = 0.0
+        self.quota_reader: asyncio.Task | None = None
         self.quota_bundle = ""
         self._quota_lock = asyncio.Lock()
 
@@ -137,21 +140,29 @@ class MuseBridge(InboxBridge):
         if self.worker and not self.worker.done():
             self.worker.cancel()
             await asyncio.gather(self.worker, return_exceptions=True)
+        if self.quota_reader and not self.quota_reader.done():
+            self.quota_reader.cancel()
+            await asyncio.gather(self.quota_reader, return_exceptions=True)
+
+    def refresh_quota_soon(self) -> None:
+        """Read the usage in the background: it can take 50 seconds, and a page must not wait."""
+        if self.quota_reader is None or self.quota_reader.done():
+            self.quota_reader = asyncio.create_task(self.refresh_quota())
 
     async def refresh_quota(self) -> None:
         """Read Muse usage at most every 30 minutes. A failed read keeps the last snapshot."""
         if not self.session_path or not self.quota_bundle:
             return
-        if self.quota and time.monotonic() - self.quota_at < 1800:
-            return
         async with self._quota_lock:
-            if self.quota and time.monotonic() - self.quota_at < 1800:
+            if time.monotonic() < self.quota_due:
                 return
+            # Set first, so that a failed read is not repeated at once.
+            self.quota_due = time.monotonic() + QUOTA_RETRY_SEC
             snapshot = await self._read_quota()
             if snapshot is None:
                 return
             self.quota = snapshot
-            self.quota_at = time.monotonic()
+            self.quota_due = time.monotonic() + QUOTA_SEC
             if snapshot.get("percent", 0) >= 100 or snapshot.get("status") == "EXHAUSTED":
                 self.out_of_credits = True
             elif snapshot.get("percent", 0) < 100:
@@ -165,14 +176,18 @@ class MuseBridge(InboxBridge):
             _, cookie = self._session()
         except (OSError, ValueError):
             return None
-        proc = await asyncio.create_subprocess_exec(
-            "systemd-run", "--quiet", "--pipe", "--wait", "--collect",
-            "-p", "DynamicUser=yes", "-p", "PrivateTmp=yes", "-p", "ProtectHome=yes",
-            "-p", "MemoryMax=192M", "-p", "RuntimeMaxSec=45", "-p", "NoNewPrivileges=yes",
-            "/usr/bin/node", str(bundle),
-            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
-        )
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "systemd-run", "--quiet", "--pipe", "--wait", "--collect",
+                "-p", "DynamicUser=yes", "-p", "PrivateTmp=yes", "-p", "ProtectHome=yes",
+                "-p", "MemoryMax=192M", "-p", "RuntimeMaxSec=45", "-p", "NoNewPrivileges=yes",
+                "/usr/bin/node", str(bundle),
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+        except OSError as exc:
+            logger.warning("Muse quota read cannot start: %s", exc.strerror)
+            return None
         try:
             stdout, _ = await asyncio.wait_for(
                 proc.communicate((json.dumps({"cookie": cookie}) + "\n").encode()), 50

@@ -1,5 +1,6 @@
 """REST endpoints for tasks and hub status."""
 
+import asyncio
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -170,6 +171,12 @@ async def wait_for_task(
         task = await agent_router.wait_for_task(task_id=task_id, timeout_sec=timeout)
     except TimeoutError as exc:
         raise HTTPException(status_code=408, detail=str(exc)) from exc
+    except asyncio.CancelledError as exc:
+        # Uvicorn gives a reason when it stops. Any other cancel comes from the caller.
+        if not exc.args:
+            raise
+        # The gateway waits after a 503, but a 500 would end its chat.
+        raise HTTPException(status_code=503, detail="Server is restarting") from None
     if task is None:
         raise HTTPException(status_code=404, detail="Task not found")
     return task

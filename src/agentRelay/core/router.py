@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from contextlib import suppress
 from datetime import UTC, timedelta
 from typing import TYPE_CHECKING, Any
+from weakref import WeakValueDictionary
 
 from agentRelay.core.agents import AGENTS, GEMINI_NOT_STOPPED, normalize_agent
 from agentRelay.core.clean import clean_message, clean_title, is_background
@@ -70,7 +71,8 @@ class AgentRouter:
         self.repository = repository
         self.event_bus = event_bus
         self.bridges: dict[str, BaseAgentBridge] = bridges or {}
-        self._task_locks: dict[str, asyncio.Lock] = {}
+        # A lock disappears as soon as nobody uses it.
+        self._task_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self.wake_retry_delays = WAKE_RETRY_DELAYS
         # Two reminders, then a final response window. Inbox polls never reset it.
         self.reply_windows = (60.0, 120.0, 180.0)
@@ -78,6 +80,8 @@ class AgentRouter:
         self.close_margin_sec = 30.0
         self._planned = asyncio.Event()
         self._loop: asyncio.Task[None] | None = None
+        self._jobs: set[asyncio.Task[Any]] = set()
+        self._closing = False
         self.muse_direct = None
         self.gemini_direct = None
         # Set by the application, which knows the logins and wake-up signals.
@@ -218,7 +222,8 @@ class AgentRouter:
                                   status="dispatched", delivery_method="muse_ws")
         result = await self._wake(task)
         bridge = self.bridges.get(task.to_agent)
-        if bridge and bridge.retry_wake and not result.delivered and self.wake_retry_delays:
+        if (bridge and bridge.retry_wake and not result.delivered and not result.uncertain
+                and self.wake_retry_delays):
             await self._plan(task.id, "wake", self.wake_retry_delays[0])
         return result
 
@@ -233,6 +238,7 @@ class AgentRouter:
                 await self._resume_worker(row)
             except Exception:
                 logger.exception("Could not resume task %s", row.task_id)
+        self._closing = False
         self._loop = asyncio.create_task(self._run_deliveries())
 
     async def _resume_worker(self, row: Delivery) -> None:
@@ -249,7 +255,7 @@ class AgentRouter:
             await self.dispatch(await self.repository.get_task(task.id))
 
     async def _run_deliveries(self) -> None:
-        while True:
+        while not self._closing:
             self._planned.clear()
             try:
                 rows = await self.repository.deliveries(due_before=utc_now())
@@ -262,6 +268,17 @@ class AgentRouter:
             with suppress(TimeoutError):
                 await asyncio.wait_for(self._planned.wait(), wait if wait is None else max(0, wait))
 
+    def _background(self, job: Coroutine[Any, Any, Any]) -> None:
+        """Run a claimed delivery alone, so that a slow agent never delays the others."""
+        task = asyncio.create_task(job)
+        self._jobs.add(task)
+        task.add_done_callback(self._finished)
+
+    def _finished(self, task: asyncio.Task[Any]) -> None:
+        self._jobs.discard(task)
+        if not task.cancelled() and (exc := task.exception()):
+            logger.error("Planned delivery failed", exc_info=exc)
+
     async def _deliver(self, row: Delivery) -> None:
         if row.kind == "wake":
             await self._retry_wake(row)
@@ -273,16 +290,18 @@ class AgentRouter:
         delays = self.wake_retry_delays
         last = row.attempt + 1 >= len(delays)
         after = None if last else utc_now() + timedelta(seconds=delays[row.attempt + 1])
-        if not await self.repository.claim_delivery(row, after):
-            return
-        task = await self.repository.get_task(row.task_id)
-        try:
-            if task.status != "queued" or (await self._wake(task)).delivered:
-                await self.repository.drop_deliveries("wake", [task.id])
+        if await self.repository.claim_delivery(row, after):
+            self._background(self._wake_again(row.task_id, last))
+
+    async def _wake_again(self, task_id: str, last: bool) -> None:
+        # Two attempts for one message never run at the same time.
+        async with self._get_task_lock(f"wake:{task_id}"):
+            task = await self.repository.get_task(task_id)
+            result = await self._wake(task) if task.status == "queued" else None
+            if result is None or result.delivered or result.uncertain:
+                await self.repository.drop_deliveries("wake", [task_id])
             elif last:
-                logger.warning("Gave up waking the agent for task %s", task.id)
-        except Exception:
-            logger.exception("Wake-up retry failed for task %s", task.id)
+                logger.warning("Gave up waking the agent for task %s", task_id)
 
     async def _watch_reply(self, task: TaskRead) -> None:
         bridge = self.bridges.get(task.to_agent)
@@ -295,15 +314,17 @@ class AgentRouter:
         task = await self.repository.get_task(row.task_id)
         if row.attempt + 1 >= len(windows):
             if await self.repository.claim_delivery(row):
-                await self.cancel_task(task.id, NO_ANSWER)
+                self._background(self.cancel_task(task.id, NO_ANSWER))
             return
         after = utc_now() + timedelta(seconds=windows[row.attempt + 1])
         if row.attempt + 2 == len(windows):
             # The chat still waits, so never close the message before it does.
             limit = AGENTS[task.to_agent].chat_timeout_sec + self.close_margin_sec
             after = max(after, task.created_at.replace(tzinfo=UTC) + timedelta(seconds=limit))
-        if not await self.repository.claim_delivery(row, after):
-            return
+        if await self.repository.claim_delivery(row, after):
+            self._background(self._send_reminder(task, row.attempt + 1))
+
+    async def _send_reminder(self, task: TaskRead, attempt: int) -> None:
         try:
             delivered = await self.bridges[task.to_agent].remind(task)
         except Exception:
@@ -311,14 +332,20 @@ class AgentRouter:
             delivered = False
         await self.repository.log_event(
             event_type="dots_reminder", source_agent="hub", target_agent=task.to_agent,
-            payload_json={"task_id": task.id, "attempt": row.attempt + 1, "delivered": delivered},
+            payload_json={"task_id": task.id, "attempt": attempt, "delivered": delivered},
         )
 
     async def close(self) -> None:
         """Stop the running deliveries. Their state is saved, so start() continues them."""
         if self._loop:
-            self._loop.cancel()
-            await asyncio.gather(self._loop, return_exceptions=True)
+            # It only runs short database steps, and cutting one off would break its connection.
+            self._closing = True
+            self._planned.set()
+            await self._loop
+        jobs = list(self._jobs)
+        for job in jobs:
+            job.cancel()
+        await asyncio.gather(*jobs, return_exceptions=True)
         if self.muse_direct:
             await self.muse_direct.close()
         if self.gemini_direct:

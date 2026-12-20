@@ -26,7 +26,7 @@ router = APIRouter(prefix="/ui", tags=["ui"], dependencies=[Depends(require_ui_a
 @router.get("/", response_class=HTMLResponse)
 async def dashboard_page(request: Request) -> HTMLResponse:
     state = request.app.state
-    await state.bridges["muse"].refresh_quota()
+    state.bridges["muse"].refresh_quota_soon()
     ctx = await overview(state)
     ctx["server"] = server_info(state)
     ctx["bot_guide"] = BOT_GUIDE
@@ -39,7 +39,7 @@ async def dashboard_page(request: Request) -> HTMLResponse:
 
 @router.get("/partials/exchanges", response_class=HTMLResponse)
 async def exchanges_panel(request: Request) -> HTMLResponse:
-    await request.app.state.bridges["muse"].refresh_quota()
+    request.app.state.bridges["muse"].refresh_quota_soon()
     return templates.TemplateResponse(request, "exchanges.html", await overview(request.app.state))
 
 

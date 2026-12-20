@@ -6,9 +6,11 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import update
 
 from agentRelay.acp import ACPGateway, ACPSessionStore
+from agentRelay.api.routes_tasks import wait_for_task
 from agentRelay.core.agents import AGENTS
 from agentRelay.core.schemas import DispatchResult
 from agentRelay.db.models import Delivery, EventLog, Task, utc_now
@@ -151,7 +153,9 @@ async def test_purge_keeps_recent_and_open_tasks(app_instance) -> None:
     assert await repo.purge(90) == (0, 0)
 
 
-async def _ask(handler, timeout_sec: float, tmp_path, monkeypatch) -> tuple[list[dict], list[str]]:
+async def _ask(
+    handler, timeout_sec: float, tmp_path, monkeypatch, refused=0
+) -> tuple[list[dict], list[str]]:
     """Run one chat turn against a fake server. `handler` answers the wait requests."""
     monkeypatch.setattr("agentRelay.acp.gateway.RECONNECT_DELAY", 0.01)
     sent, paths = [], []
@@ -160,6 +164,8 @@ async def _ask(handler, timeout_sec: float, tmp_path, monkeypatch) -> tuple[list
         paths.append(request.url.path)
         if request.url.path.endswith("/wait"):
             return handler(request)
+        if paths.count("/api/tasks") <= refused:
+            raise httpx.ConnectError("refused")
         return httpx.Response(201, json={"task": {"id": "t1"}})
 
     async def write(message: dict) -> None:
@@ -194,6 +200,85 @@ async def test_chat_survives_a_server_restart(tmp_path, monkeypatch) -> None:
     assert sent[-1]["result"] == {"stopReason": "end_turn"}
     assert paths.count("/api/tasks") == 1
     assert not any(path.endswith("/cancel") for path in paths)
+
+
+async def test_message_waits_for_a_restarting_server(tmp_path, monkeypatch) -> None:
+    def reply(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"id": "t1", "status": "completed", "result": "hello"})
+
+    sent, paths = await _ask(reply, 5, tmp_path, monkeypatch, refused=2)
+    assert sent[-2]["params"]["update"]["content"]["text"] == "hello"
+    assert paths.count("/api/tasks") == 3
+
+    monkeypatch.setattr("agentRelay.acp.gateway.RESTART_WAIT_SEC", 0.05)
+    sent, _ = await _ask(reply, 5, tmp_path, monkeypatch, refused=10**6)
+    assert sent[-1]["error"]["code"] == -32603
+
+
+async def test_cancel_stops_waiting_for_a_server(tmp_path) -> None:
+    gateway = ACPGateway("http://relay", "t", "muse", 5, ACPSessionStore(path=tmp_path / "s.json"))
+    gateway._cancel_requested.add("sid")
+
+    def refuse(_: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(refuse)) as http:
+        with pytest.raises(asyncio.CancelledError):
+            await gateway._post_when_up(http, "sid", "/api/tasks")
+
+
+async def test_a_slow_wake_does_not_delay_another(app_instance, monkeypatch) -> None:
+    router = app_instance.state.router
+    router.wake_retry_delays = (0.01, 60)
+    release, tries = asyncio.Event(), {}
+
+    async def wake(task):
+        tries[task.title] = tries.get(task.title, 0) + 1
+        ok = tries[task.title] > 1
+        if ok and task.title == "slow":
+            await release.wait()
+        return DispatchResult(
+            task_id=task.id, agent_id="dots", delivered=ok,
+            status="dispatched" if ok else "queued", delivery_method="test")
+
+    monkeypatch.setattr(app_instance.state.bridges["dots"], "wake", wake)
+    slow, _ = await router.assign_task("mausbot", "dots", "slow", "i")
+
+    async def slow_started():
+        return tries["slow"] == 2
+
+    await _until(slow_started)
+    fast, _ = await router.assign_task("mausbot", "dots", "fast", "i")
+
+    async def is_dispatched():
+        return (await router.repository.get_task(fast.id)).status == "dispatched"
+
+    await _until(is_dispatched)
+    assert (await router.repository.get_task(slow.id)).status == "queued"
+    release.set()
+    await _retries_done(router)
+
+
+async def test_finished_messages_keep_nothing_in_memory(app_instance) -> None:
+    router = app_instance.state.router
+    for _ in range(5):
+        task, _ = await router.assign_task("mausbot", "duet", "t", "i", notify_origin=False)
+        await router.submit_task(task.id, "duet", "done")
+    assert not router._task_locks
+
+
+async def test_cancelled_requests_do_not_block_the_database(app_instance) -> None:
+    repo = app_instance.state.repository
+    async with app_instance.state.engine.connect() as conn:
+        assert (await conn.exec_driver_sql("PRAGMA journal_mode")).scalar() == "wal"
+    for pause in range(20):
+        jobs = [asyncio.create_task(repo.create_task("dots", "duet", "t", "i")) for _ in range(5)]
+        await asyncio.sleep(pause / 1000)
+        for job in jobs:
+            job.cancel()
+        await asyncio.gather(*jobs, return_exceptions=True)
+    async with asyncio.timeout(5):
+        assert await repo.create_task("dots", "duet", "last", "i")
 
 
 async def test_chat_still_times_out_when_server_stays_down(tmp_path, monkeypatch) -> None:
@@ -293,3 +378,41 @@ async def test_dots_progress_defers_reminder_then_close(app_instance, monkeypatc
     assert not await router.repository.deliveries()
     await asyncio.sleep(0.6)
     remind.assert_not_awaited()
+
+
+async def test_stopping_server_asks_a_waiting_chat_to_try_again(app_instance) -> None:
+    router = app_instance.state.router
+    task, _ = await router.assign_task("mausbot", "duet", "t", "i", notify_origin=False)
+    waiting = asyncio.create_task(wait_for_task(task.id, 60, router))
+    while not router.event_bus._subscribers:
+        await asyncio.sleep(0)
+    waiting.cancel("graceful shutdown exceeded")
+    with pytest.raises(HTTPException) as error:
+        await waiting
+    assert error.value.status_code == 503
+
+
+@pytest.mark.parametrize("error, tries", [(httpx.ConnectError, 2), (httpx.ReadTimeout, 1)])
+async def test_mausbot_is_woken_again_only_if_it_got_nothing(
+    app_instance, monkeypatch, error, tries
+) -> None:
+    router, bridge = app_instance.state.router, app_instance.state.bridges["mausbot"]
+    router.wake_retry_delays = (0.01,)
+    bridge.webhook_url = "http://127.0.0.1:1/hooks/a/b"
+    calls = []
+
+    async def post(_payload):
+        calls.append(1)
+        if len(calls) == 1:
+            raise error("down")
+        return True
+
+    monkeypatch.setattr(bridge, "_post_webhook", post)
+    task, _ = await router.assign_task("dots", "mausbot", "t", "i")
+    await _retries_done(router)
+    if tries == 2:
+        async def is_dispatched():
+            return (await router.repository.get_task(task.id)).status == "dispatched"
+
+        await _until(is_dispatched)
+    assert len(calls) == tries

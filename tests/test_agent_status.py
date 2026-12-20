@@ -9,10 +9,12 @@ import httpx
 import pytest
 from sqlalchemy import update
 
+from agentRelay.auth import AccessTokenRecord, AuthManager
 from agentRelay.bridges import gemini_session
 from agentRelay.bridges.gemini_bridge import SIGNED_OUT, GeminiDirect
 from agentRelay.bridges.gemini_transport import Rejected, SignedOut
 from agentRelay.db.models import Agent
+from agentRelay.ui.monitor import login_issue
 
 UI = ("test-ui-user", "test-admin-password")
 
@@ -57,6 +59,25 @@ async def test_dots_status(client, app_instance):
     await _seen(state, "dots", 1)
     _login(state, "dots", -1)
     assert await _status(client, "dots") == "disconnected"
+
+
+async def test_expired_login_stays_visible_until_a_new_one(app_instance, test_settings):
+    auth = app_instance.state.auth_manager
+
+    def login(token, seconds):
+        auth.access_tokens[token] = AccessTokenRecord(token, "c", time.time() + seconds, "dots")
+        auth._save_state()
+
+    login("old", -5)
+    assert auth.authenticate_bearer("old") is None
+    assert login_issue("dots", app_instance.state)[0] == "login_expired"
+    restarted = SimpleNamespace(auth_manager=AuthManager(test_settings))
+    assert login_issue("dots", restarted)[0] == "login_expired"
+    assert restarted.auth_manager.authenticate_bearer("old") is None
+
+    login("new", 86400 * 30)
+    assert login_issue("dots", app_instance.state)[0] is None
+    assert list(auth.access_tokens) == ["new"]
 
 
 async def test_muse_and_mausbot_status(client, app_instance):

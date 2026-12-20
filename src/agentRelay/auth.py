@@ -150,11 +150,10 @@ class AuthManager:
                     redirect_uris=[str(u) for u in c.get("redirect_uris", [])],
                 )
 
-        now = time.time()
         for t in data.get("access_tokens", []):
             tok = str(t.get("token", ""))
             exp = float(t.get("expires_at", 0))
-            if tok and exp > now:
+            if tok:
                 self.access_tokens[tok] = AccessTokenRecord(
                     token=tok,
                     client_id=str(t.get("client_id", "")),
@@ -165,9 +164,14 @@ class AuthManager:
     def _save_state(self) -> None:
         if not self._state_path:
             return
+        # An expired login stays until a newer one replaces it, so that its problem stays visible.
         now = time.time()
+        newest: dict[str, float] = {}
+        for t in self.access_tokens.values():
+            newest[t.agent_id] = max(t.expires_at, newest.get(t.agent_id, 0))
         self.access_tokens = {
-            k: v for k, v in self.access_tokens.items() if v.expires_at > now
+            k: t for k, t in self.access_tokens.items()
+            if t.expires_at > now or t.expires_at == newest[t.agent_id]
         }
         payload = {
             "clients": [
@@ -232,10 +236,7 @@ class AuthManager:
                 return AuthenticatedPrincipal(agent_id=agent_id, is_admin=False)
 
         record = self.access_tokens.get(token)
-        if record is None:
-            return None
-        if time.time() > record.expires_at:
-            self.access_tokens.pop(token, None)
+        if record is None or time.time() > record.expires_at:
             return None
         return AuthenticatedPrincipal(agent_id=record.agent_id, is_admin=False)
 

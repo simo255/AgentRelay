@@ -121,7 +121,6 @@ class MCPEventManager:
         self._subscriptions_path = Path(subscriptions_path) if subscriptions_path else None
         self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
         self.subscriptions: dict[str, MCPEventSubscription] = {}
-        self.emitted_events: list[dict[str, Any]] = []
         self._load_subscriptions()
 
     def _load_subscriptions(self) -> None:
@@ -224,7 +223,8 @@ class MCPEventManager:
         """Verify callback URL with a signed challenge and persist subscription."""
         if event_name != "task.assigned":
             raise ValueError(f"Unsupported event '{event_name}'. Supported: ['task.assigned']")
-        validate_webhook_url(url)
+        # A slow DNS server must not stop every other request.
+        await asyncio.to_thread(validate_webhook_url, url)
         if not secret:
             raise ValueError("delivery.secret is required")
 
@@ -426,8 +426,5 @@ class MCPEventManager:
                         )
             if pruned:
                 self._save_subscriptions()
-
-        if delivered:
-            self.emitted_events.append(payload)
 
         return delivered

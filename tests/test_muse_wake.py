@@ -121,7 +121,8 @@ async def test_browser_shared_until_poll(muse, monkeypatch):
     async def launch():
         calls.append(True)
         await ready.wait()
-        muse.state.muse_polled_at = time.monotonic()
+        # Windows measures time in steps of 15 ms, and the poll must come after the wake-up.
+        muse.state.muse_polled_at = time.monotonic() + 0.1
 
     muse.bridge.browser_venv = "/opt/test"
     monkeypatch.setattr(muse.bridge, "_browser_once", launch)

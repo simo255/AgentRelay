@@ -45,6 +45,10 @@ class MausBotBridge(BaseAgentBridge):
         self.mcp_url = mcp_url
         self.timeout_sec = timeout_sec
 
+    @property
+    def retry_wake(self) -> bool:
+        return bool(self.webhook_url or self.mcp_url)
+
     def _build_headers(self) -> dict[str, str]:
         headers: dict[str, str] = {"Content-Type": "application/json"}
         if self.webhook_secret:
@@ -123,6 +127,7 @@ class MausBotBridge(BaseAgentBridge):
                 status="queued",
                 delivery_method="mausbot_queue_fallback",
                 detail=f"MausBot unreachable: {hide_hook(str(exc))}",
+                uncertain=not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)),
             )
 
         return DispatchResult(

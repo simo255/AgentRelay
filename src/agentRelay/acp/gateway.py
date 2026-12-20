@@ -31,6 +31,8 @@ PROGRESS_UPDATE_SEC = 20.0
 MAX_STEP_TITLE = 80
 WAIT_SLICE_SEC = 55.0
 RECONNECT_DELAY = 2.0
+# An update restarts the server in a few seconds.
+RESTART_WAIT_SEC = 20.0
 CLEANUP_EVERY_SEC = 86400
 
 
@@ -130,6 +132,27 @@ class ACPGateway:
             }
         )
 
+    async def _post_when_up(
+        self, client: httpx.AsyncClient, sid: str, path: str, **options: Any
+    ) -> httpx.Response:
+        """Wait while the server restarts. A refused connection means that it received nothing,
+        so trying again cannot send a message twice."""
+        deadline = time.monotonic() + RESTART_WAIT_SEC
+        while True:
+            try:
+                resp = await client.post(
+                    f"{self.base_url}{path}", headers=self._headers(), **options
+                )
+                resp.raise_for_status()
+                return resp
+            except httpx.ConnectError:
+                if sid in self._cancel_requested:
+                    raise asyncio.CancelledError from None
+                if time.monotonic() >= deadline:
+                    raise
+                logger.warning("AgentRelay unreachable, trying again")
+                await asyncio.sleep(RECONNECT_DELAY)
+
     async def _create_relay_task(
         self,
         client: httpx.AsyncClient,
@@ -153,12 +176,7 @@ class ACPGateway:
         }
         if self.app:
             payload["app"] = self.app
-        resp = await client.post(
-            f"{self.base_url}/api/tasks",
-            json=payload,
-            headers=self._headers(),
-        )
-        resp.raise_for_status()
+        resp = await self._post_when_up(client, session.session_id, "/api/tasks", json=payload)
         return str(resp.json()["task"]["id"])
 
     async def _wait_relay_task(
@@ -339,10 +357,7 @@ class ACPGateway:
                 except Exception:
                     logger.warning("Native roster unavailable for this turn")
                 # A normal chat remains usable when native tools are unavailable.
-                response = await client.post(
-                    f"{self.base_url}/api/tasks/{task_id}/dispatch", headers=self._headers()
-                )
-                response.raise_for_status()
+                await self._post_when_up(client, sid, f"/api/tasks/{task_id}/dispatch")
 
             if session.target_agent == "dots":
                 await self._send({

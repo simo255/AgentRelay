@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -35,7 +35,16 @@ def create_engine_and_sessionmaker(
 ) -> tuple[AsyncEngine, async_sessionmaker[AsyncSession]]:
     """Create async SQLAlchemy engine and session maker."""
     _ensure_sqlite_parent_dir(database_url)
-    engine = create_async_engine(database_url, echo=False, future=True)
+    options = {}
+    if database_url.startswith("sqlite") and ":memory:" not in database_url:
+        # SQLite writes one message at a time. Several connections only compete for its lock.
+        options = {"pool_size": 1, "max_overflow": 0}
+    engine = create_async_engine(database_url, echo=False, future=True, **options)
+    if options:
+        @event.listens_for(engine.sync_engine, "connect")
+        def use_wal(connection, _record) -> None:
+            # Fewer disk writes per commit, and still safe after a power cut.
+            connection.execute("PRAGMA journal_mode=WAL").close()
     session_factory = async_sessionmaker(
         bind=engine,
         class_=AsyncSession,

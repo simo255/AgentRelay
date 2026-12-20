@@ -76,7 +76,7 @@ User=agentrelay
 Group=agentrelay
 WorkingDirectory=/opt/agentRelay
 EnvironmentFile=/opt/agentRelay/.env
-ExecStart=/opt/agentRelay/.venv/bin/uvicorn agentRelay.main:app --host 127.0.0.1 --port 8200
+ExecStart=/opt/agentRelay/.venv/bin/uvicorn agentRelay.main:app --host 127.0.0.1 --port 8200 --timeout-graceful-shutdown 3
 Restart=always
 RestartSec=3
 RuntimeDirectory=agent-relay
@@ -170,8 +170,8 @@ Then connect each agent with [docs/setup.md](docs/setup.md). To let bots ask eac
    LLMs frequently pass `"chatgpt"`, `"openai"`, or `"openmausbot"`. `normalize_agent()` in `core/agents.py`, where every agent is defined once, maps these aliases to canonical IDs (`dots`, `mausbot`, `duet`, `gemini`, `muse`), and `MCPServer(instructions=...)` steers models toward `task_assign` for messaging.
 7. **Multi-Host OAuth Metadata:**
    `auth.py` dynamically resolves `Host` / `X-Forwarded-Proto` for `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, and `/.well-known/openid-configuration`.
-8. **`TimeoutStopSec=5` in `systemd`:**
-   The `/ui/stream` SSE endpoint keeps connections open; without `TimeoutStopSec=5`, `systemctl restart agentRelay` stalls for 30 seconds before killing Uvicorn.
+8. **`--timeout-graceful-shutdown 3` and `TimeoutStopSec=5`:**
+   The dashboard stream and waiting chats keep connections open. Without the first option, every restart ends with systemd killing Uvicorn, so AgentRelay cannot close its work. A chat that waits for a reply must get HTTP 503 then, never 500, or its gateway gives up and loses the reply.
 9. **Delivery state lives in the database:**
    Wake-up retries, reminders and messages held by a direct worker are rows of `deliveries`, and `AgentRouter.start()` continues them after a restart. Never keep such state only in memory. A message marked `sent` is never sent again: Muse's reply is read from its history, and Gemini's is reported as uncertain.
 10. **Subscriptions belong to a login:**

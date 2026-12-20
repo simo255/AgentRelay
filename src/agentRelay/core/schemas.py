@@ -102,6 +102,8 @@ class DispatchResult(BaseModel):
     status: str
     delivery_method: str
     detail: str | None = None
+    # True when the agent may have received it: sending it again could repeat the work.
+    uncertain: bool = False
 
 
 class EventLogRead(BaseModel):
