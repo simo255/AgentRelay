@@ -23,6 +23,7 @@ from urllib.parse import urlparse
 import httpx
 
 from agentRelay.core.agents import normalize_agent
+from agentRelay.core.private_state import write_private_json
 
 logger = logging.getLogger(__name__)
 
@@ -160,10 +161,7 @@ class MCPEventManager:
             ]
         }
         try:
-            self._subscriptions_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self._subscriptions_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-            tmp.replace(self._subscriptions_path)
+            write_private_json(self._subscriptions_path, payload)
         except Exception as exc:
             logger.warning("Failed to save MCP subscriptions: %s", exc)
 

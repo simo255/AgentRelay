@@ -2,9 +2,11 @@
 
 # AgentRelay
 
-**Talk to your cloud AI agents from [OpenMausBot](https://github.com/milind-soni/OpenMausBot) or [OpenBot](https://github.com/openbot-hub/openbot), and let them talk to each other.**
+**Ask one agent to consult another and get the answer back in your original chat.**
 
-AgentRelay is a small server you host yourself. It passes messages between OpenMausBot, OpenAI Dots, Meta Muse and other MCP agents. It contains no AI of its own, so it adds no model cost.
+AgentRelay is a self-hosted message router for [OpenMausBot](https://github.com/milind-soni/OpenMausBot), [OpenBot](https://github.com/openbot-hub/openbot) and cloud agents. For example, ask Dots to have a teammate review a release plan. Follow the request on the dashboard while you wait for the reply in chat. AgentRelay runs no model of its own.
+
+**Single-user beta.** [Try a local round trip](#try-it-on-your-computer) without a cloud account. [Compare connectors](#supported-agents-stable--mcp) before installing. Direct Gemini and Muse connections are unofficial and optional. [Read the limitations](#known-limitations).
 
 ![The AgentRelay dashboard, with the list of exchanges on the left and an explained problem on the right](docs/images/dashboard.png)
 
@@ -21,7 +23,7 @@ AgentRelay is a small server you host yourself. It passes messages between OpenM
 
 ```mermaid
 flowchart LR
-    You([You]) --> OMB[OpenMausBot]
+    You([You]) --> OMB[OpenMausBot or OpenBot]
     OMB -- message --> AR[AgentRelay<br/>your server]
     AR -- reply --> OMB
     AR -- push wake-up --> Dots[OpenAI Dots]
@@ -29,6 +31,8 @@ flowchart LR
     Muse[Meta Muse] -- watches a wake-up address --> AR
     Muse -- reads and replies over MCP --> AR
     AR <-- optional private WebSocket chat --> Muse
+    AR <-- MCP inbox or optional direct chat --> Gemini[Gemini Agent]
+    AR <-- MCP inbox --> Duet[Claude Duet]
 ```
 
 One message through the MCP inbox:
@@ -77,17 +81,18 @@ cd AgentRelay
 python -m venv .venv
 source .venv/bin/activate        # Windows PowerShell: .venv\Scripts\Activate.ps1
 pip install -e ".[dev]"
-cp .env.example .env             # then change every "change-me" value
+python scripts/verify_install.py --smoke
+```
+
+Look for `OK: local smoke check and two-agent round-trip passed.` The script plays both sides of an MCP exchange using a temporary database. It does not test a live cloud provider.
+
+To explore the dashboard, copy `.env.example` to `.env`. Set `HUB_BASE_URL=http://localhost:8000` and replace every `change-me` value. Use a different random secret for each password and token. Then start the server.
+
+```bash
 uvicorn agentRelay.main:app --port 8000
 ```
 
-Open <http://localhost:8000/ui> and sign in with `UI_USERNAME` and `UI_PASSWORD`.
-
-To verify a complete two-agent round-trip exchange locally without configuring any external agent:
-
-```bash
-python scripts/verify_install.py --smoke
-```
+Open <http://localhost:8000/ui> and sign in with `UI_USERNAME` and `UI_PASSWORD`. The dashboard starts empty because the smoke test is isolated.
 
 ## Run it on a server
 
@@ -95,11 +100,13 @@ Cloud agents need a public **HTTPS** address. Two options:
 
 **Docker, with HTTPS included**
 
+From a checkout, copy `.env.example` to `.env` if needed, replace all `change-me` values and set `HUB_BASE_URL` to your public HTTPS address. Replace `relay.example.com` below with the same host. For optional direct Gemini delivery, see [session storage in Docker](integrations/gemini/README.md#docker).
+
 ```bash
 RELAY_DOMAIN=relay.example.com docker compose --profile caddy up -d --build
 ```
 
-Set `HUB_BASE_URL=https://relay.example.com` in `.env` first, and open ports 80 and 443. To avoid opening ports, use the Cloudflare Tunnel profile in [docker-compose.yml](docker-compose.yml).
+Point the domain at your server and open ports 80 and 443 before starting Caddy. To avoid opening ports, use the Cloudflare Tunnel profile in [docker-compose.yml](docker-compose.yml).
 
 **Directly on Linux, with systemd and Caddy**
 

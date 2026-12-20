@@ -5,9 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
-import os
 import re
-import stat
 import time
 import uuid
 from contextlib import contextmanager
@@ -18,6 +16,7 @@ from pathlib import Path
 import httpx
 
 from agentRelay.bridges.gemini_transport import AGENT, ORIGIN, Rejected, Session, SignedOut
+from agentRelay.core.private_state import write_private_json
 
 logger = logging.getLogger(__name__)
 
@@ -37,18 +36,6 @@ WIZ = re.compile(r"window\.WIZ_global_data\s*=\s*")
 SIGNATURE = re.compile(
     r"graphqlSubscriptionChatTransportSubscription[\"']\s*[,:]\s*[\"']([A-Za-z0-9+/=_-]{24,80})[\"']"
 )
-
-
-def _write(path, data):
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data), encoding="utf-8")
-    os.replace(tmp, path)
-    try:
-        path.chmod(stat.S_IRUSR | stat.S_IWUSR)
-    except OSError:
-        pass
 
 
 def thread_path(path):
@@ -72,7 +59,7 @@ def load_thread(path):
 
 
 def save_thread(path, conversation, request, response):
-    _write(thread_path(path), {
+    write_private_json(thread_path(path), {
         "conversation": conversation, "request": request, "response": response,
     })
 
@@ -180,7 +167,7 @@ def bootstrap(client, html, cookies):
 
 
 def save(path, session, cookies, meta):
-    _write(path, {
+    write_private_json(path, {
         "xsrf": session.xsrf,
         "client_context": session.client_context,
         "signature": session.signature,

@@ -27,6 +27,19 @@ The session file gives access to your Google account. Never share it, commit it 
 
 To turn the connection off, empty `GEMINI_SESSION_PATH` and restart AgentRelay.
 
+## Docker
+
+The supplied Compose file mounts the host directory `./data` at `/app/data`. On a Linux Docker host, use a private subdirectory outside `data/files`. From the repository root, with the exported file already transferred securely to the host, run:
+
+```bash
+install -d -m 700 ./data/gemini
+install -m 600 /path/to/session.json ./data/gemini/gemini_session.json
+```
+
+Set `GEMINI_SESSION_PATH=/app/data/gemini/gemini_session.json` in `.env`. Recreate the service with `docker compose up -d --force-recreate agentrelay`, using the same project and environment as the original deployment. A plain restart does not reload `.env`.
+
+Keep the directory writable by the container. The relay replaces the file atomically and stores the thread beside it. A read-only mount or a bind mount of just the file prevents replacement. Protect backups of this directory like your Google login.
+
 ## Good to know
 
 - The relay checks the login when a message arrives. If Google shows a signed-out page, it tries Google's unofficial RotateCookies endpoint once and checks the Agent page again if cookies were returned. It never retries a sent message. There is no background polling.

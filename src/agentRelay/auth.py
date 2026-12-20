@@ -29,6 +29,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from agentRelay.config import Settings
 from agentRelay.core.agents import AGENTS, agent_from_login_url
+from agentRelay.core.private_state import write_private_json
 
 logger = logging.getLogger(__name__)
 _bearer_scheme = HTTPBearer(auto_error=False)
@@ -193,10 +194,7 @@ class AuthManager:
             ],
         }
         try:
-            self._state_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self._state_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-            tmp.replace(self._state_path)
+            write_private_json(self._state_path, payload)
         except Exception as exc:
             logger.warning("Failed to save OAuth state to %s: %s", self._state_path, exc)
 

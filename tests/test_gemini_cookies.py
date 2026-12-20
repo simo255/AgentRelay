@@ -1,6 +1,8 @@
 """Google renews its login cookies as it answers. Losing them signs the relay out."""
 
 import json
+import os
+from pathlib import Path
 
 import httpx
 import pytest
@@ -160,3 +162,19 @@ def test_session_deleted_during_a_message_stays_deleted(google):
         ask(client)
         google.path.unlink()
     assert not google.path.exists()
+
+
+def test_failed_session_replace_keeps_login_and_cleans_private_temp(google, monkeypatch):
+    before = google.path.read_bytes()
+
+    def fail_replace(source, destination):
+        assert Path(source).parent == destination.parent
+        if os.name == "posix":
+            assert Path(source).stat().st_mode & 0o777 == 0o600
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(os, "replace", fail_replace)
+    with pytest.raises(OSError, match="replace failed"):
+        gemini_session.save(google.path, Session("x", "c", "s"), LOGIN, {})
+    assert google.path.read_bytes() == before
+    assert not list(google.path.parent.glob(".agentrelay-private-*"))
