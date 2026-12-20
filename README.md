@@ -122,6 +122,22 @@ The optional client relies on undocumented interfaces and a private session file
 
 The dashboard says what happened, why, and what to do. The full list is in [docs/troubleshooting.md](docs/troubleshooting.md). The most common cause is an agent waiting for your approval in its own app.
 
+## Known limitations
+
+AgentRelay is a beta. These limits are known today:
+
+- **Made for one person.** A server connects to one Muse account and one Gemini account. With the direct connections, every private chat with an agent shares one history, even from different bots, and messages are sent one at a time. Don't share a server between people.
+- **Sign in again every 30 days.** The MCP logins of cloud agents are not renewed automatically. The dashboard warns you seven days before.
+- **Text only towards agents.** You cannot send them images or files. Muse can send files back, but only with WebSocket delivery.
+- **Replies can be slow.** Dots can take several minutes to wake up. Without the direct connections, Muse answers at its next check, and Gemini only when you ask it to check its tasks.
+- **Uncertain messages are not sent again.** If a direct connection drops at the wrong moment, check the agent's own app before you resend.
+- **Stopping a chat does not stop Gemini.** If it already has the message, it may still finish the work.
+- **Gemini's discussion can be hard to find.** AgentRelay uses a separate Gemini discussion. In our tests it appeared in the phone app but not on the website, so use the phone app to approve a request.
+- **Some parts need a specific system.** Muse WebSocket delivery needs Linux with systemd. The Gemini sign-in script needs Windows with Chrome.
+- **The direct Muse and Gemini connections can break without notice.** They are [unofficial](#experimental--unofficial-integrations).
+
+Found another one? [Open an issue](https://github.com/simo255/AgentRelay/issues).
+
 ## Security
 
 - The dashboard, API and MCP endpoint need a password, token or OAuth sign-in.
