@@ -10,9 +10,10 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy import update
 
-from agentRelay.bridges.gemini_bridge import BACKGROUND_REFUSED, GeminiDirect
+from agentRelay.bridges.gemini_bridge import BACKGROUND_REFUSED, SIGNED_OUT, GeminiDirect
 from agentRelay.core.router import DOTS_BACKGROUND, STOPPED
 from agentRelay.db.models import Agent, Task
+from agentRelay.ui.monitor import NEVER_SENT
 from agentRelay.ui.problems import PROBLEMS
 from agentRelay.ui.setup_guide import BOT_GUIDE
 
@@ -88,6 +89,20 @@ async def test_refused_background_job_is_not_a_problem(panel, app_instance, agen
     await app_instance.state.router.cancel_task(task.id, reason)
     html = await panel("exchange/" + task.id)
     assert reason in html and 'class="problem"' not in html
+
+
+async def test_jobs_never_sent_are_left_out_of_the_list(panel, app_instance):
+    router, repo = app_instance.state.router, app_instance.state.repository
+    await repo.create_task("mausbot", "gemini", "Real message", "Hi")
+    failed = await repo.create_task("mausbot", "gemini", "Message not delivered", "Hi")
+    await router.cancel_task(failed.id, SIGNED_OUT)
+    # More than the list holds: they must not push real messages out of it.
+    for number in range(102):
+        job = await repo.create_task("mausbot", "gemini", "Hidden job", "Job")
+        await router.cancel_task(job.id, NEVER_SENT[number % len(NEVER_SENT)])
+    html = await panel()
+    assert "Hidden job" not in html
+    assert "Real message" in html and "Message not delivered" in html
 
 
 async def test_message_waiting_for_an_earlier_one_is_not_a_problem(panel, app_instance, tmp_path):

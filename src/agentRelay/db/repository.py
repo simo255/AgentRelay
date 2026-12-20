@@ -1,5 +1,6 @@
 """Async CRUD repository for AgentRelay."""
 
+from collections.abc import Collection
 from datetime import datetime, timedelta
 from typing import Any
 from uuid import uuid4
@@ -133,6 +134,7 @@ class AgentRelayRepository:
         *,
         participant: str | None = None,
         from_agent: str | None = None,
+        hide_errors: Collection[str] = (),
     ) -> list[TaskRead]:
         """Filter by recipient, status or either end of a conversation."""
         async with self._session_factory() as session:
@@ -149,6 +151,8 @@ class AgentRelayRepository:
                 stmt = stmt.where(Task.status.in_(["queued", "dispatched", "in_progress"]))
             elif status:
                 stmt = stmt.where(Task.status == status)
+            if hide_errors:
+                stmt = stmt.where(func.coalesce(Task.error_message, "").not_in(hide_errors))
             stmt = stmt.order_by(Task.created_at.desc()).limit(limit)
             rows = (await session.execute(stmt)).scalars().all()
             return [TaskRead.model_validate(row) for row in rows]

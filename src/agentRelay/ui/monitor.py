@@ -23,12 +23,18 @@ EXPIRY_WARNING_SEC = 7 * 86400
 FOLLOW_UPS = ("report on assignment", "downstream room requests have settled")
 # Chat apps other than OpenMausBot. They are not agents: nobody can send them a message.
 APPS = {app.id: app.name for app in OTHER_APPS.values()}
+# Automatic jobs that AgentRelay never sent to the agent. The message list leaves them out.
+NEVER_SENT = (
+    DOTS_BACKGROUND,
+    gemini_bridge.BACKGROUND_REFUSED,
+    # Wording used before 2026-12-20, still in saved messages.
+    "Background jobs are kept out of the user's Gemini discussion.",
+)
 # Reasons written by AgentRelay itself, and the problem each one is. None is not a problem.
 REASONS = {
     GEMINI_NOT_STOPPED: None,
     STOPPED: None,
-    DOTS_BACKGROUND: None,
-    gemini_bridge.BACKGROUND_REFUSED: None,
+    **dict.fromkeys(NEVER_SENT),
     gemini_bridge.SIGNED_OUT: "gemini_signed_out",
     gemini_bridge.NO_ANSWER: "approval_missed",
     gemini_bridge.UNCERTAIN: "uncertain",
@@ -313,7 +319,7 @@ def _age(seconds: float) -> str:
 async def overview(state: Any) -> dict[str, Any]:
     repo = state.repository
     agents = (await state.router.get_hub_status()).agents
-    tasks = await repo.list_tasks(limit=100)
+    tasks = await repo.list_tasks(limit=100, hide_errors=NEVER_SENT)
     events = await repo.list_events(limit=1000)
     by_task: dict[str, list] = {}
     for event in reversed(events):
