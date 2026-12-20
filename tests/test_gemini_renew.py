@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 from agentRelay.bridges import gemini_bridge, gemini_browser, gemini_session
-from agentRelay.bridges.gemini_transport import Candidate, SignedOut
+from agentRelay.bridges.gemini_transport import Candidate, Rejected, SignedOut
 
 _COOKIES = [
     {"name": "__Secure-1PSID", "value": "main1", "domain": ".google.com", "path": "/"},
@@ -30,6 +30,13 @@ class _DummyProc:
 
     def kill(self):
         pass
+
+
+@pytest.fixture(autouse=True)
+def _reset_refresh_cooldown():
+    gemini_browser._last_refresh.clear()
+    yield
+    gemini_browser._last_refresh.clear()
 
 
 def test_parse_devtools_port():
@@ -170,3 +177,56 @@ def test_deliver_propagates_signed_out_when_refresh_fails(tmp_path, monkeypatch)
     with pytest.raises(SignedOut):
         direct._deliver("hi")
     assert sends == 0
+
+
+def test_stale_devtools_active_port_is_unlinked(tmp_path, monkeypatch):
+    profile = tmp_path / "profile"
+    profile.mkdir()
+    port_file = profile / "DevToolsActivePort"
+    port_file.write_text("46059\n/devtools/browser/stale\n", encoding="utf-8")
+    session_path = tmp_path / "gemini_session.json"
+    existed_at_spawn = []
+
+    def fake_spawn(*_args, **_kwargs):
+        existed_at_spawn.append(port_file.exists())
+        return _DummyProc()
+
+    monkeypatch.setattr(gemini_browser, "_spawn_chrome", fake_spawn)
+    monkeypatch.setattr(gemini_browser, "_wait_for_port", lambda *a, **kw: 9222)
+    monkeypatch.setattr(
+        gemini_browser, "_page_ws_url", lambda *a, **kw: "ws://127.0.0.1:9222/page/1"
+    )
+    monkeypatch.setattr(
+        gemini_browser,
+        "extract_via_cdp",
+        lambda *a, **kw: ("https://gemini.google.com/agent", _PAGE, _COOKIES),
+    )
+    real_client = httpx.Client
+    monkeypatch.setattr(
+        gemini_browser.httpx,
+        "Client",
+        lambda **kw: real_client(
+            transport=httpx.MockTransport(lambda _r: httpx.Response(200, text="xsrf"))
+        ),
+    )
+
+    assert gemini_browser.refresh_session(profile, session_path) == 2
+    assert existed_at_spawn == [False]
+
+
+def test_page_ws_url_rejects_non_loopback(monkeypatch):
+    real_client = httpx.Client
+
+    def fake_handler(_request):
+        return httpx.Response(
+            200,
+            json=[{"type": "page", "webSocketDebuggerUrl": "ws://evil.example:9222/page/1"}],
+        )
+
+    monkeypatch.setattr(
+        gemini_browser.httpx,
+        "Client",
+        lambda **kw: real_client(transport=httpx.MockTransport(fake_handler)),
+    )
+    with pytest.raises(Rejected, match="unexpected CDP WebSocket URL"):
+        gemini_browser._page_ws_url(9222, timeout=1.0)

@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -30,7 +31,9 @@ from agentRelay.bridges.gemini_transport import AGENT, Rejected, SignedOut
 
 logger = logging.getLogger(__name__)
 _DEVTOOLS_RE = re.compile(r"DevTools listening on ws://127\.0\.0\.1:(\d+)/")
-_COOKIE_URLS = ("https://gemini.google.com", "https://google.com")
+_COOKIE_URLS = ("https://gemini.google.com/", "https://google.com/")
+_MIN_REFRESH_INTERVAL_SEC = 30.0
+_last_refresh: dict[Path, tuple[float, int]] = {}
 
 
 def parse_devtools_port(line: str) -> int | None:
@@ -77,10 +80,13 @@ def _spawn_chrome(chrome: str, profile: Path, user: str | None) -> subprocess.Po
     cmd = [
         chrome,
         "--headless=new",
+        "--disable-gpu",
+        "--disable-dev-shm-usage",
         "--no-first-run",
         "--no-default-browser-check",
         "--disable-sync",
         "--remote-debugging-port=0",
+        "--remote-debugging-address=127.0.0.1",
         f"--user-data-dir={profile}",
         "about:blank",
     ]
@@ -91,6 +97,8 @@ def _spawn_chrome(chrome: str, profile: Path, user: str | None) -> subprocess.Po
         "encoding": "utf-8",
         "errors": "replace",
     }
+    if os.name == "posix":
+        kwargs["start_new_session"] = True
     if user and os.name == "posix":
         kwargs["user"] = user
         kwargs["group"] = user
@@ -130,6 +138,13 @@ def _wait_for_port(proc: subprocess.Popen[str], profile: Path, timeout: float) -
     raise Rejected("Chrome did not expose a debugging port")
 
 
+def _validate_ws_url(ws_url: str, port: int) -> str:
+    prefix = f"ws://127.0.0.1:{port}/"
+    if not ws_url.startswith(prefix):
+        raise Rejected("unexpected CDP WebSocket URL")
+    return ws_url
+
+
 def _page_ws_url(port: int, timeout: float) -> str:
     base = f"http://127.0.0.1:{port}"
     deadline = time.monotonic() + timeout
@@ -140,13 +155,15 @@ def _page_ws_url(port: int, timeout: float) -> str:
                 if resp.status_code == 200:
                     targets = resp.json()
                     for target in targets:
-                        if target.get("type") == "page" and target.get("webSocketDebuggerUrl"):
-                            return str(target["webSocketDebuggerUrl"])
+                        ws_url = target.get("webSocketDebuggerUrl")
+                        if target.get("type") == "page" and isinstance(ws_url, str) and ws_url:
+                            return _validate_ws_url(ws_url, port)
                     created = client.put(f"{base}/json/new?about:blank")
                     if created.status_code == 200:
                         data = created.json()
-                        if data.get("webSocketDebuggerUrl"):
-                            return str(data["webSocketDebuggerUrl"])
+                        ws_url = data.get("webSocketDebuggerUrl")
+                        if isinstance(ws_url, str) and ws_url:
+                            return _validate_ws_url(ws_url, port)
             except (httpx.HTTPError, ValueError):
                 pass
             time.sleep(0.2)
@@ -230,6 +247,23 @@ def extract_via_cdp(ws_url: str, timeout: float) -> tuple[str, str, list[dict]]:
 
 
 def _stop_chrome(proc: subprocess.Popen[str]) -> None:
+    if os.name == "posix":
+        pid = getattr(proc, "pid", None)
+        if pid is not None:
+            try:
+                os.killpg(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            if pid is not None:
+                try:
+                    os.killpg(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            proc.wait(timeout=5)
+        return
     if proc.poll() is not None:
         return
     proc.terminate()
@@ -250,7 +284,18 @@ def refresh_session(
     """Refresh session_path using the persistent Chrome profile."""
     profile = Path(profile)
     session_path = Path(session_path)
+    key = session_path.resolve()
     with _renew_lock(session_path):
+        previous = _last_refresh.get(key)
+        if (
+            previous is not None
+            and session_path.is_file()
+            and time.monotonic() - previous[0] < _MIN_REFRESH_INTERVAL_SEC
+        ):
+            logger.info("Gemini session refreshed recently; reusing it")
+            return previous[1]
+
+        (profile / "DevToolsActivePort").unlink(missing_ok=True)
         proc = _spawn_chrome(chrome, profile, user)
         try:
             port = _wait_for_port(proc, profile, min(20.0, timeout))
@@ -268,7 +313,9 @@ def refresh_session(
             session, kept, meta = bootstrap(client, html, kept)
             kept = renewed_cookies(client, kept)
         save(session_path, session, kept, meta)
-        return len(kept)
+        count = len(kept)
+        _last_refresh[key] = (time.monotonic(), count)
+        return count
 
 
 def main(argv: list[str] | None = None) -> int:
