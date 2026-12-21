@@ -96,6 +96,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         subscriptions_path=cfg.mcp_subscriptions_path,
     )
 
+    mausbot_bridge = MausBotBridge(
+        webhook_url=cfg.mausbot_webhook_url,
+        webhook_secret=cfg.mausbot_webhook_secret,
+        mcp_url=cfg.mausbot_mcp_url,
+        timeout_sec=cfg.mausbot_timeout_sec,
+    )
+    openbot_channel = OpenBotAlerts(
+        cfg.openbot_webhook_url,
+        cfg.openbot_webhook_secret,
+        timeout_sec=cfg.mausbot_timeout_sec,
+    )
     bridges = {
         "dots": DotsBridge(
             event_manager=mcp_event_manager,
@@ -109,11 +120,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ),
         "grok": InboxBridge("grok"),
         "muse": MuseBridge(cfg.muse_session_path, cfg.muse_browser_venv),
-        "mausbot": MausBotBridge(
-            webhook_url=cfg.mausbot_webhook_url,
-            webhook_secret=cfg.mausbot_webhook_secret,
-            mcp_url=cfg.mausbot_mcp_url,
-            timeout_sec=cfg.mausbot_timeout_sec,
+        "mausbot": (
+            mausbot_bridge
+            if mausbot_bridge.retry_wake
+            else (openbot_channel if openbot_channel.retry_wake else mausbot_bridge)
         ),
     }
 
@@ -192,8 +202,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     bridges["muse"].pending = muse_pending
     # Where each chat app receives alerts.
     app.state.alert_channels = {
-        "mausbot": bridges["mausbot"],
-        "openbot": OpenBotAlerts(cfg.openbot_webhook_url, cfg.openbot_webhook_secret),
+        "mausbot": mausbot_bridge,
+        "openbot": openbot_channel,
     }
     app.state.roster = roster
     app.state.router = agent_router

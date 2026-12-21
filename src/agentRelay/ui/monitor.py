@@ -204,9 +204,7 @@ def agent_status(agent: AgentRead, state: Any) -> AgentStatus:
     seen = agent.last_seen_at
     if seen and (datetime.now(UTC) - utc(seen)).total_seconds() < ACTIVE_SEC:
         return "active"
-    if agent.id == "mausbot" and (
-        state.bridges["mausbot"].webhook_url or state.bridges["mausbot"].mcp_url
-    ):
+    if agent.id == "mausbot" and state.bridges["mausbot"].retry_wake:
         return "ready"
     if agent.id == "gemini" and state.router.gemini_direct and not gemini_signed_out(state):
         return "ready"
@@ -337,6 +335,7 @@ async def overview(state: Any) -> dict[str, Any]:
         manager = getattr(bridge, "event_manager", None)
         configured = any(getattr(bridge, key, None) for key in (
             "webhook_url", "mcp_url", "direct")) or bool(
+            agent.id == "mausbot" and getattr(bridge, "retry_wake", False)) or bool(
             manager and (manager.event_webhook_url or manager.subscriptions))
         seen = agent.id in traffic or agent.last_seen_at or agent.pending_tasks or configured
         issue = agent_issue(agent.id, state, agent.id in traffic) if seen else None

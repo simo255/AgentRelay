@@ -65,3 +65,76 @@ async def test_webhook_secret_never_reaches_logs_or_results(monkeypatch, caplog)
     await bridge.notify_task_completed(_sample_task())
     assert "/hooks/***" in caplog.text and "202" in caplog.text
     assert "example-secret" not in caplog.text + str(details)
+
+
+async def test_openbot_bridge_delivers_tasks_and_completions(monkeypatch) -> None:
+    import json
+
+    from agentRelay.bridges.openbot_alerts import OpenBotAlerts
+
+    seen: list[tuple[str, dict, dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((str(request.url), dict(request.headers), json.loads(request.content)))
+        return httpx.Response(200, json={"ok": True})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw)
+    )
+    bridge = OpenBotAlerts("https://signal.openbot.run/hooks/test", "whsec_dGVzdHNlY3JldA==")
+
+    assert bridge.retry_wake is True
+    assert await bridge.healthcheck() is True
+
+    task = _sample_task()
+    result = await bridge.wake(task)
+    assert result.delivered is True
+    assert result.delivery_method == "openbot_webhook"
+
+    completed = task.model_copy(update={"status": "completed", "result": "All done"})
+    await bridge.notify_task_completed(completed)
+
+    assert len(seen) == 2
+    url0, headers0, body0 = seen[0]
+    assert url0 == "https://signal.openbot.run/hooks/test"
+    assert headers0.get("webhook-id", "").startswith("msg_")
+    assert headers0.get("webhook-timestamp")
+    assert headers0.get("webhook-signature", "").startswith("v1,")
+    assert body0["type"] == "task.assigned"
+    assert body0["event"] == "task.assigned"
+    assert body0["task_id"] == task.id
+    assert body0["from_agent"] == "dots"
+    assert "Snapshot data directory" in body0["message"]
+
+    _, _, body1 = seen[1]
+    assert body1["type"] == "task.completed"
+    assert body1["event"] == "task.completed"
+    assert "All done" in body1["message"]
+
+
+def test_main_selects_configured_home_app_bridge(tmp_path) -> None:
+    from agentRelay.bridges.openbot_alerts import OpenBotAlerts
+    from agentRelay.config import Settings
+    from agentRelay.main import create_app
+
+    base = {
+        "database_url": f"sqlite+aiosqlite:///{tmp_path / 'relay.db'}",
+        "oauth_state_path": str(tmp_path / "oauth.json"),
+        "mcp_subscriptions_path": str(tmp_path / "subs.json"),
+        "files_path": str(tmp_path / "files"),
+    }
+    openbot_app = create_app(Settings(
+        **base,
+        openbot_webhook_url="https://signal.openbot.run/hooks/test",
+        openbot_webhook_secret="whsec_dGVzdHNlY3JldA==",
+    ))
+    assert isinstance(openbot_app.state.bridges["mausbot"], OpenBotAlerts)
+
+    mausbot_app = create_app(Settings(
+        **base,
+        mausbot_webhook_url="http://127.0.0.1:8800/hooks/test",
+        openbot_webhook_url="https://signal.openbot.run/hooks/test",
+        openbot_webhook_secret="whsec_dGVzdHNlY3JldA==",
+    ))
+    assert isinstance(mausbot_app.state.bridges["mausbot"], MausBotBridge)
