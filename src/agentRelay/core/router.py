@@ -364,7 +364,15 @@ class AgentRouter:
             )
 
         result = await bridge.wake(task)
-        if result.status in {"dispatched", "in_progress"}:
+        if result.status == "completed":
+            async with self._get_task_lock(task.id):
+                await self.repository.transition_task_status(
+                    task.id,
+                    allowed_from={"queued", "dispatched"},
+                    new_status="completed",
+                    result=result.detail or "Delivered",
+                )
+        elif result.status in {"dispatched", "in_progress"}:
             async with self._get_task_lock(task.id):
                 await self.repository.transition_task_status(
                     task.id,

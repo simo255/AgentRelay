@@ -73,9 +73,9 @@ class OpenBotAlerts(BaseAgentBridge):
                 task_id=task.id,
                 agent_id=self.agent_id,
                 delivered=True,
-                status="dispatched",
+                status="completed",
                 delivery_method="openbot_webhook",
-                detail="Delivered task to OpenBot webhook",
+                detail="Delivered to OpenBot",
             )
         except httpx.HTTPError as exc:
             logger.warning("OpenBot dispatch failed: %s", type(exc).__name__)

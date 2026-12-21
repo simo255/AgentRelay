@@ -90,7 +90,9 @@ async def test_openbot_bridge_delivers_tasks_and_completions(monkeypatch) -> Non
     task = _sample_task()
     result = await bridge.wake(task)
     assert result.delivered is True
+    assert result.status == "completed"
     assert result.delivery_method == "openbot_webhook"
+    assert result.detail == "Delivered to OpenBot"
 
     completed = task.model_copy(update={"status": "completed", "result": "All done"})
     await bridge.notify_task_completed(completed)
@@ -138,3 +140,26 @@ def test_main_selects_configured_home_app_bridge(tmp_path) -> None:
         openbot_webhook_secret="whsec_dGVzdHNlY3JldA==",
     ))
     assert isinstance(mausbot_app.state.bridges["mausbot"], MausBotBridge)
+
+
+async def test_router_completes_one_way_openbot_delivery(app_instance, monkeypatch) -> None:
+    from agentRelay.bridges.openbot_alerts import OpenBotAlerts
+
+    transport = httpx.MockTransport(lambda _request: httpx.Response(200, json={"ok": True}))
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=transport, **kw))
+
+    router = app_instance.state.router
+    router.register_bridge(
+        OpenBotAlerts("https://signal.openbot.run/hooks/test", "whsec_dGVzdHNlY3JldA==")
+    )
+    task, dispatch = await router.assign_task(
+        from_agent="grok",
+        to_agent="mausbot",
+        title="Summary",
+        instructions="Here is the note",
+        wake_target=True,
+    )
+    assert dispatch is not None and dispatch.status == "completed"
+    assert task.status == "completed"
+    assert task.result == "Delivered to OpenBot"
