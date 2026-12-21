@@ -98,7 +98,7 @@ def test_title_comes_from_the_message():
 async def test_every_agent_gets_the_clean_message(app_instance):
     router = app_instance.state.router
     text = INTRO + MEMBER + "Hi"
-    for agent in ("dots", "muse", "gemini", "duet"):
+    for agent in ("dots", "muse", "gemini", "grok", "duet"):
         for app in ("openbot", None):
             task, _ = await router.assign_task(
                 "mausbot", agent, text.splitlines()[0][:80], text,

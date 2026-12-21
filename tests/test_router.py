@@ -96,7 +96,7 @@ async def test_router_normalizes_agent_aliases(app_instance) -> None:
 
 async def test_pull_agents_wait_in_their_inbox(app_instance) -> None:
     router = app_instance.state.router
-    for agent in ("duet", "gemini", "muse"):
+    for agent in ("duet", "gemini", "grok", "muse"):
         task, result = await router.assign_task(
             from_agent="mausbot", to_agent=agent, title="Hi", instructions="Answer"
         )

@@ -227,8 +227,8 @@ AGENT_STATES = {
     "active": ("Active", "It contacted AgentRelay in the last five minutes."),
     "ready": ("Ready", "Its wake-up works. It should open a new message quickly."),
     "asleep": ("Asleep", "It cannot be woken now. It reads its messages at its next check, or when "
-               "you ask it to. This is normal for Claude Duet, and for Muse or Gemini without "
-               "their optional wake-up."),
+               "you ask it to. This is normal for Claude Duet and Grok, and for Muse or Gemini "
+               "without their optional wake-up."),
     "disconnected": ("Disconnected", "It never connected, its connection expired, or Dots lost its "
                      "wake-up. Reconnect it from the Setup page."),
 }

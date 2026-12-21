@@ -51,7 +51,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--target",
         default=os.environ.get("ACP_DEFAULT_TARGET", "dots"),
         choices=list(CHAT_AGENTS),
-        help="Default target cloud agent ('dots', 'duet', 'gemini' or 'muse')",
+        help="Default target cloud agent ('dots', 'duet', 'gemini', 'grok' or 'muse')",
     )
     parser.add_argument(
         "--only-target",

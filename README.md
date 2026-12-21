@@ -80,6 +80,7 @@ sequenceDiagram
 | Meta Muse | MCP watch and scheduled checks, with optional on-demand WebSocket delivery | Optional, unofficial wake-up |
 | Gemini | Direct wake-up with your signed-in Agent session, or MCP inbox if empty | Optional, unofficial wake-up |
 | Claude Duet | You ask it to check its tasks | Experimental (MCP inbox) |
+| Grok | You ask it to check its tasks (`grok.com/connectors`) | Experimental (MCP inbox) |
 
 To connect Gemini Agent directly, sign in once with a [dedicated Chrome profile](integrations/gemini/README.md), then set `GEMINI_SESSION_PATH` to that session file and restart AgentRelay. The relay then wakes [Gemini Agent](https://gemini.google.com/agent) when a task arrives and returns the Agent reply. With an empty `GEMINI_SESSION_PATH`, [add the MCP connector](docs/setup.md#gemini-agent) and ask Gemini to check its tasks.
 

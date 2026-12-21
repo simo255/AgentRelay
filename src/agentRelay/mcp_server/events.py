@@ -191,7 +191,7 @@ class MCPEventManager:
                             "type": "string",
                             "description": (
                                 "Target agent ID to monitor "
-                                "('dots', 'duet', 'gemini', 'muse', 'mausbot')."
+                                "('dots', 'duet', 'gemini', 'grok', 'muse', 'mausbot')."
                             ),
                             "default": "dots",
                         }

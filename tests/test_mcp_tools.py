@@ -38,8 +38,56 @@ async def test_task_mcp_tools(app_instance) -> None:
     # hub_status
     status_data = await bundle.hub_status()
     agent_ids = {a["id"] for a in status_data["agents"]}
-    assert agent_ids == {"mausbot", "dots", "duet", "gemini", "muse"}
+    assert agent_ids == {"mausbot", "dots", "duet", "gemini", "grok", "muse"}
     assert status_data["total_pending_tasks"] == 0
+
+
+async def test_grok_mcp_inbox_and_aliases(app_instance) -> None:
+    from agentRelay.auth import AuthenticatedPrincipal, current_principal
+    from agentRelay.core.agents import agent_from_login_url, normalize_agent
+
+    assert normalize_agent("xai") == "grok"
+    assert agent_from_login_url("https://grok.com/connectors-oauth-exchange-code/") == "grok"
+
+    bundle = app_instance.state.mcp_bundle
+    token = current_principal.set(AuthenticatedPrincipal("grok"))
+    try:
+        outbound = await bundle.task_assign(
+            from_agent="grok",
+            to_agent="mausbot",
+            title="Note from Grok",
+            instructions="Check this link",
+            wake_target=True,
+        )
+        assert outbound["task_id"]
+    finally:
+        current_principal.reset(token)
+
+    inbound = await bundle.task_assign(
+        from_agent="mausbot",
+        to_agent="grok",
+        title="Question for Grok",
+        instructions="Summarize this",
+        wake_target=True,
+    )
+    assert inbound["delivery_method"] == "mcp_inbox"
+
+    token = current_principal.set(AuthenticatedPrincipal("grok"))
+    try:
+        listed = await bundle.task_list(agent_id="grok")
+        assert len(listed) == 1
+        assert listed[0]["task"]["id"] == inbound["task_id"]
+
+        submitted = await bundle.task_submit(
+            task_id=inbound["task_id"],
+            agent_id="grok",
+            result="Summary ready",
+            status="completed",
+        )
+        assert submitted["status"] == "completed"
+        assert submitted["result"] == "Summary ready"
+    finally:
+        current_principal.reset(token)
 
 
 async def test_exposed_tools_and_stale_arguments(app_instance) -> None:

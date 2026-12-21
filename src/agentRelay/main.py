@@ -107,6 +107,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             cfg.gemini_profile_path,
             cfg.gemini_chrome_user,
         ),
+        "grok": InboxBridge("grok"),
         "muse": MuseBridge(cfg.muse_session_path, cfg.muse_browser_venv),
         "mausbot": MausBotBridge(
             webhook_url=cfg.mausbot_webhook_url,

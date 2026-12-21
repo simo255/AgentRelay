@@ -66,6 +66,10 @@ GEMINI_PROMPT = (
     "Call task_list with agent_id \"gemini\". Answer each task, follow its reply_required and "
     "progress_required fields, then send each answer with task_submit and agent_id \"gemini\"."
 )
+GROK_PROMPT = (
+    "Call task_list with agent_id \"grok\". Answer each task, follow its reply_required and "
+    "progress_required fields, then send each answer with task_submit and agent_id \"grok\"."
+)
 WEBHOOK_PROMPT = (
     "Another AI agent is writing to me through AgentRelay. Its message is in the incoming data.\n\n"
     "If event is \"task.assigned\": do what it asks, briefly, in the same language. Then ALWAYS "
@@ -170,6 +174,22 @@ def guides(base: str) -> list[Guide]:
                      "waiting after that."),
             ),
             "A message to the Gemini bot returns Gemini's answer.",
+        ),
+        Guide(
+            "grok", "Grok",
+            "Connect Grok discussions over MCP so Grok can send messages to your bots or other "
+            "agents and answer tasks waiting in its inbox.",
+            (
+                Step("Add the connector", "Open https://grok.com/connectors, click New Connector, "
+                     "choose Custom and paste this address.", mcp),
+                Step("Approve it", connect.format(agent="grok")),
+                Step("Send messages or check tasks", "Ask Grok to send a message to OpenMausBot "
+                     "(\"mausbot\") or another agent with task_assign. Nothing wakes Grok "
+                     "automatically yet, so send this when a task is waiting in its inbox.",
+                     GROK_PROMPT),
+            ),
+            "Grok can send a message to mausbot with task_assign, or return waiting tasks when "
+            "you ask it to check.",
         ),
         Guide(
             "openmausbot", "OpenMausBot",

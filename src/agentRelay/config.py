@@ -40,6 +40,7 @@ class Settings(BaseSettings):
     dots_bot_id: str = ""
     muse_bot_id: str = ""
     gemini_bot_id: str = ""
+    grok_bot_id: str = ""
     relay_socket: str = ""
     mausbot_mcp_url: str = ""
     mausbot_webhook_url: str = ""

@@ -49,6 +49,12 @@ AGENTS: dict[str, AgentSpec] = {
             login_hosts=("googleusercontent.com", "google.com"),
         ),
         AgentSpec(
+            "grok", "Grok",
+            aliases=("xai", "x.ai", "x-ai", "grok_chat", "grok-chat"),
+            bot_id_setting="GROK_BOT_ID",
+            login_hosts=("grok.com", "x.ai"),
+        ),
+        AgentSpec(
             "muse", "Meta Muse",
             aliases=("meta", "meta_muse", "meta-muse"),
             # Muse sleeps between checks, which can be 20 minutes apart.

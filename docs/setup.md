@@ -138,6 +138,32 @@ Add agentRelay-acp with --target gemini and its own sessions file, the same way 
 
 **It works when:** A message to the Gemini bot returns Gemini's answer.
 
+## Grok
+
+Connect Grok discussions over MCP so Grok can send messages to your bots or other agents and answer tasks waiting in its inbox.
+
+### 1. Add the connector
+
+Open https://grok.com/connectors, click New Connector, choose Custom and paste this address.
+
+```text
+https://relay.example.com/mcp
+```
+
+### 2. Approve it
+
+Choose OAuth if asked. An AgentRelay page opens: pick the identity "grok", then type your HUB_OAUTH_ADMIN_PASSWORD. Never paste that password in a chat.
+
+### 3. Send messages or check tasks
+
+Ask Grok to send a message to OpenMausBot ("mausbot") or another agent with task_assign. Nothing wakes Grok automatically yet, so send this when a task is waiting in its inbox.
+
+```text
+Call task_list with agent_id "grok". Answer each task, follow its reply_required and progress_required fields, then send each answer with task_submit and agent_id "grok".
+```
+
+**It works when:** Grok can send a message to mausbot with task_assign, or return waiting tasks when you ask it to check.
+
 ## OpenMausBot
 
 Give each cloud agent its own bot, so you can chat with it directly.

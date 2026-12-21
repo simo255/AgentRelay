@@ -70,7 +70,7 @@ def create_mcp_server(router: AgentRouter, roster: RosterBroker | None = None) -
         instructions=(
             "AgentRelay is a bidirectional message/task router between "
             "OpenMausBot ('mausbot'), ChatGPT/OpenAI Dots ('dots'), Claude Duet ('duet'), "
-            "Gemini Agent ('gemini') and Meta Muse ('muse').\n"
+            "Gemini Agent ('gemini'), Grok ('grok') and Meta Muse ('muse').\n"
             f"{other_apps}"
             "ROUTING RULES:\n"
             "- For a request to list available OpenMausBot colleagues, use mausbot_list_bots "
@@ -80,8 +80,8 @@ def create_mcp_server(router: AgentRouter, roster: RosterBroker | None = None) -
             "bots ONLY with mausbot_coordinate, and only when the message explicitly asks for "
             "it. This takes precedence over task_assign below.\n"
             "- When the user asks to send a message, forward, relay, notify, ask, or delegate "
-            "work to MausBot, Claude, Gemini, Muse, or AgentRelay, ALWAYS call `task_assign` with "
-            "`wake_target=True` (use `to_agent='mausbot'` by default if the user says "
+            "work to MausBot, Claude, Gemini, Grok, Muse, or AgentRelay, ALWAYS call `task_assign` "
+            "with `wake_target=True` (use `to_agent='mausbot'` by default if the user says "
             "'send to AgentRelay' or 'message MausBot').\n"
             "- Use `task_list` to check your incoming messages/tasks and `task_submit` to reply. "
             "Read replies to your own requests with `task_list(status='sent')`.\n"
@@ -108,7 +108,7 @@ def create_mcp_server(router: AgentRouter, roster: RosterBroker | None = None) -
 
         ALWAYS use this tool (with wake_target=True) when the user asks to send, forward,
         or transmit a message to MausBot ('mausbot'), Claude ('duet'), Gemini ('gemini'),
-        Meta Muse ('muse') or ChatGPT ('dots').
+        Grok ('grok'), Meta Muse ('muse') or ChatGPT ('dots').
         Exception: while answering a task that has a `mausbot` field, use mausbot_coordinate
         to reach OpenMausBot bots instead.
         """
@@ -139,7 +139,7 @@ def create_mcp_server(router: AgentRouter, roster: RosterBroker | None = None) -
         Use status='pending' (default) to fetch queued, dispatched, and in_progress tasks.
         Use status='sent' with your own agent_id to read replies to requests you sent.
         Valid agent_id values: 'mausbot', 'dots' (ChatGPT/OpenAI), 'duet' (Claude), 'gemini',
-        'muse' (Meta).
+        'grok' (xAI), 'muse' (Meta).
         """
         items = await router.list_tasks_for_agent(
             agent_id=agent_id,
@@ -346,7 +346,7 @@ def create_mcp_server(router: AgentRouter, roster: RosterBroker | None = None) -
         """Submit task completion/failure and notify the caller.
 
         Valid agent_id values: 'mausbot', 'dots' (ChatGPT/OpenAI), 'duet' (Claude), 'gemini',
-        'muse' (Meta).
+        'grok' (xAI), 'muse' (Meta).
         """
         try:
             updated = await router.submit_task(
