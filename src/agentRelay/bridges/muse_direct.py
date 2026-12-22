@@ -10,7 +10,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from agentRelay.bridges.dots_bridge import PROGRESS_RULE
-from agentRelay.files import FileStore, safe_name
+from agentRelay.files import MAX_FILE_BYTES, MAX_FILES, FileStore, safe_name
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
@@ -32,8 +32,6 @@ APPROVAL_SEC = 910
 MAX_STATUS_NOTES = 20
 # The worker stops after 90 seconds and 20 MiB per file.
 FILES_SEC = 100
-MAX_FILE_BYTES = 20 * 2**20
-MAX_FILES = 8
 # After a restart, Muse may still be writing the reply to a message that was already sent.
 RESUME_DELAYS = (0, 20, 40, 60, 90)
 UNCERTAIN = "Muse delivery uncertain. Check Muse before resending."

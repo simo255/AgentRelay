@@ -151,7 +151,7 @@ AgentRelay is a beta. These limits are known today:
 
 - **Made for one person.** A server connects to one Muse account and one Gemini account. With the direct connections, every private chat with an agent shares one history, even from different bots, and messages are sent one at a time. Don't share a server between people.
 - **Sign in again every 30 days.** The MCP logins of cloud agents are not renewed automatically. The dashboard warns you seven days before.
-- **Text only towards agents.** You cannot send them images or files. Muse can send files back, but only with WebSocket delivery.
+- **Text only towards agents.** You cannot send them images or files. They can [send files to you](docs/files.md).
 - **Replies can be slow.** Dots can take several minutes to wake up. Without the direct connections, Muse answers at its next check, and Gemini only when you ask it to check its tasks.
 - **Uncertain messages are not sent again.** If a direct connection drops at the wrong moment, check the agent's own app before you resend.
 - **Stopping a chat does not stop Gemini.** If it already has the message, it may still finish the work.
@@ -165,7 +165,7 @@ Found another one? [Open an issue](https://github.com/simo255/AgentRelay/issues)
 
 - The dashboard, API and MCP endpoint need a password, token or OAuth sign-in.
 - Each OAuth connection is tied to one agent. It cannot read or answer for another.
-- The only public data is a health check, OAuth discovery, a counter with a random marker for Muse, and files received from Muse. Each file has a long random link: anyone who has the link can open it.
+- The only public data is a health check, OAuth discovery, a counter with a random marker for Muse, and files received from agents. Each file has a long random link: anyone who has the link can open it.
 - The OpenMausBot or OpenBot token stays in memory in the local gateway. It never reaches the server, logs or database.
 - Finished messages, events and received files are deleted after 90 days, and chat history 90 days after the last message. Change this with `RETENTION_DAYS`.
 - Messages and replies are stored in plain text in your SQLite file. Protect your server and backups.
@@ -180,6 +180,7 @@ Dots and Muse receive instructions from messages. Their prompts forbid risky act
 | `task_list` | Read your messages, or replies to what you sent with `status="sent"` |
 | `task_submit` | Send the reply |
 | `task_progress` | Show a short status in the chat during long work |
+| `file_send` | Give the user a file or image with the reply ([details](docs/files.md)) |
 | `hub_status` | See agents and waiting messages |
 | `mausbot_list_bots`, `mausbot_coordinate`, `mausbot_assignment_status` | Work with teammates in OpenMausBot and OpenBot ([details](docs/bot-delegation.md)) |
 | `group_history` | Recover up to six recent excerpts for a live group turn ([scope and limits](docs/bot-delegation.md#group-context)) |
@@ -190,6 +191,7 @@ Dots and Muse receive instructions from messages. Their prompts forbid risky act
 | [docs/setup.md](docs/setup.md) | Connect each agent, with prompts |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | Every problem and its fix |
 | [docs/bot-delegation.md](docs/bot-delegation.md) | How bots ask each other, and the limits |
+| [docs/files.md](docs/files.md) | How agents send files, and the limits |
 | [docs/gemini-conversations.md](docs/gemini-conversations.md) | How Gemini links messages, and how a missing link wiped a discussion |
 | [AGENTS.md](AGENTS.md) | Server installation, updates and known pitfalls |
 | [SPEC.md](SPEC.md) | Architecture and data model |

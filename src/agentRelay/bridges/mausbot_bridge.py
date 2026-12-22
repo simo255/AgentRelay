@@ -18,10 +18,11 @@ def hide_hook(text: str) -> str:
 
 
 class _HideHookFilter(logging.Filter):
-    """httpx logs every request URL."""
+    """httpx logs every request URL. The query of a file address can give access to the file."""
 
     def filter(self, record: logging.LogRecord) -> bool:
-        record.msg, record.args = hide_hook(record.getMessage()), ()
+        text = re.sub(r"\?[^\s\"']+", "?***", hide_hook(record.getMessage()))
+        record.msg, record.args = text, ()
         return True
 
 

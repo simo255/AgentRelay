@@ -397,6 +397,15 @@ class AgentRelayRepository:
             )
             return list((await session.execute(stmt.order_by(EventLog.id))).scalars())
 
+    async def task_files(self, task_id: str) -> list[str]:
+        """Return the addresses of the files an agent sent for a task, oldest first."""
+        async with self._session_factory() as session:
+            stmt = select(EventLog.payload_json["url"].as_string()).where(
+                EventLog.event_type == "task_file",
+                EventLog.payload_json["task_id"].as_string() == task_id,
+            )
+            return list((await session.execute(stmt.order_by(EventLog.id))).scalars())
+
     async def events_for_window(self, task: TaskRead) -> list[EventLogRead]:
         """Return the events recorded while a task was open."""
         async with self._session_factory() as session:

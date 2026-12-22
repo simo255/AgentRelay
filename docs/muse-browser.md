@@ -40,7 +40,8 @@ cannot be read, the reply still arrives and names the missing file.
 Files are stored in `FILES_PATH` (`./data/files` by default) and deleted after
 `RETENTION_DAYS`. Links use `HUB_BASE_URL` and need no sign-in, so that chat apps
 can show the images. They cannot be guessed, but anyone who has one can open it.
-This works only with WebSocket delivery, not with replies sent over MCP.
+This works only with WebSocket delivery. In a reply sent over MCP, Muse uses
+[file_send](files.md) instead.
 
 Look for `Muse WS complete` in the service journal. Before sending, failures
 release the task to the existing MCP inbox and browser wake-up. After sending,

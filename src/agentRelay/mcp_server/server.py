@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
+import base64
 import functools
 import json
 import logging
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi.responses import JSONResponse
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
+from pydantic import BaseModel, Field
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from agentRelay.acp.roster import RosterBroker
@@ -23,9 +26,21 @@ from agentRelay.core.agents import BOT_ID_SETTINGS, normalize_agent
 from agentRelay.core.apps import OTHER_APPS
 from agentRelay.core.clean import is_teammate
 from agentRelay.core.router import AgentRouter, TaskRevised
+from agentRelay.files import (
+    MAX_FILE_BYTES,
+    MAX_FILES,
+    TOO_LARGE,
+    UPLOAD_SEC,
+    FileStore,
+    download,
+    file_link,
+    named,
+)
 from agentRelay.mcp_server.events import MCPEventManager
 
 logger = logging.getLogger(__name__)
+
+FILE_RULE = "To give the user a file or image, call file_send with this task_id before task_submit."
 
 
 @dataclass
@@ -37,11 +52,21 @@ class MCPToolsBundle:
     task_list: Any
     task_submit: Any
     task_progress: Any
+    file_send: Any
     hub_status: Any
     mausbot_list_bots: Any
     mausbot_coordinate: Any
     mausbot_assignment_status: Any
     group_history: Any
+
+
+class SentFile(BaseModel):
+    """A file of the caller's own app. ChatGPT requires exactly these names (openai/fileParams)."""
+
+    download_url: str
+    file_id: str
+    mime_type: str = ""
+    file_name: str = ""
 
 
 def readable_errors(fn):
@@ -57,7 +82,9 @@ def readable_errors(fn):
     return wrapper
 
 
-def create_mcp_server(router: AgentRouter, roster: RosterBroker | None = None) -> MCPToolsBundle:
+def create_mcp_server(
+    router: AgentRouter, roster: RosterBroker | None = None, store: FileStore | None = None
+) -> MCPToolsBundle:
     """Create and configure the MCPServer with AgentRelay tools."""
     roster = roster or RosterBroker(router, {})
     other_apps = "".join(
@@ -86,7 +113,9 @@ def create_mcp_server(router: AgentRouter, roster: RosterBroker | None = None) -
             "- Use `task_list` to check your incoming messages/tasks and `task_submit` to reply. "
             "Read replies to your own requests with `task_list(status='sent')`.\n"
             "- For work longer than about a minute, `task_progress` shows the user a short status. "
-            "Follow `progress_required` when a task has it. It never replaces `task_submit`."
+            "Follow `progress_required` when a task has it. It never replaces `task_submit`.\n"
+            "- To give the user a file or image, call `file_send` before you answer. A path on "
+            "your own computer or a link that needs your login does not work for the user."
         ),
     )
 
@@ -157,6 +186,7 @@ def create_mcp_server(router: AgentRouter, roster: RosterBroker | None = None) -
             task = item["task"]
             if task["id"] in ids:
                 item["progress_required"] = PROGRESS_RULE
+                item["to_send_files"] = FILE_RULE
             if (
                 task["id"] in ids and task["from_agent"] in OTHER_APPS
                 and is_teammate(task["instructions"])
@@ -396,6 +426,94 @@ def create_mcp_server(router: AgentRouter, roster: RosterBroker | None = None) -
             ),
         }
 
+    @mcp.tool(
+        annotations=ToolAnnotations(
+            read_only_hint=False,
+            destructive_hint=False,
+            idempotent_hint=False,
+            open_world_hint=False,
+        ),
+        meta={"openai/fileParams": ["files"]},
+    )
+    @readable_errors
+    async def file_send(
+        agent_id: str,
+        task_id: str = "",
+        name: str = "",
+        text: str = "",
+        base64_data: str = "",
+        files: Annotated[list[SentFile], Field(max_length=MAX_FILES)] = [],  # noqa: B006
+    ) -> dict[str, Any]:
+        """Give the user a file or image, before you answer with task_submit.
+
+        Use the task_id you are answering: the file then appears under your answer. Without a
+        task_id you get a link to put in your own message.
+        Give the content in ONE way. `files`: files of your own app, such as ChatGPT. `text`: the
+        content of a text file. `base64_data`: a small binary file. If the file is on a computer
+        where you can run commands, give only `name`: you get an address to upload it to.
+        `name` is the file name with its extension. Limit: 20 MB per file, 8 files per answer.
+        Send only files meant for this user: anyone who has the link can open it.
+        """
+        if store is None:
+            raise ValueError("This server does not accept files")
+        principal = current_principal.get()
+        agent = normalize_agent(agent_id)
+        if sum(map(bool, (text, base64_data, files))) > 1:
+            raise ValueError("Give the content only once: files, text or base64_data")
+        if not files and not name.strip():
+            raise ValueError("name is required, for example report.pdf")
+        if task_id:
+            await router.check_file(task_id, agent, len(files) or 1, principal)
+        elif principal and not principal.is_admin and principal.agent_id != agent:
+            raise PermissionError(f"This login belongs to '{principal.agent_id}', not '{agent}'")
+        where = (
+            "The file appears under your answer, so do not write its link. "
+            + ("Now answer in this chat." if answers_in_chat(task_id)
+               else "Now send your answer with task_submit.")
+        ) if task_id else "Copy the link exactly as it is into your message to the user."
+
+        if not (text or base64_data or files):
+            url = await asyncio.to_thread(
+                store.reserve, name, {"agent_id": agent, "task_id": task_id}
+            )
+            return {
+                "sent": False,
+                "upload_url": url,
+                "command": f"curl -fsS -T '<path of the file>' '{url}'",
+                "link": file_link(url),
+                "next_action": (
+                    f"Nothing is sent yet. Upload the raw file with PUT within "
+                    f"{UPLOAD_SEC // 60} minutes, once, and check that it answers 201. "
+                    f"If you cannot run commands, use text or base64_data instead. {where}"
+                ),
+            }
+
+        if files:
+            contents = [
+                (name if name.strip() and len(files) == 1
+                 else named(f.file_name, f.mime_type), await download(f.download_url))
+                for f in files
+            ]
+        elif text:
+            contents = [(name, text.encode())]
+        else:
+            raw = re.sub(r"\A\s*data:[^,]*,|\s", "", base64_data)
+            try:
+                contents = [(name, base64.b64decode(raw, validate=True))]
+            except ValueError:
+                raise ValueError("base64_data is not valid base64") from None
+        if not all(data for _, data in contents):
+            raise ValueError("The file is empty")
+        if any(len(data) > MAX_FILE_BYTES for _, data in contents):
+            raise ValueError(TOO_LARGE)
+        urls = []
+        for file_name, data in contents:
+            url = await asyncio.to_thread(store.save, file_name, data)
+            if task_id:
+                await router.add_file(task_id, agent, url)
+            urls.append(url)
+        return {"sent": True, "links": [file_link(url) for url in urls], "next_action": where}
+
     @mcp.tool()
     async def hub_status() -> dict[str, Any]:
         """Return all agents, their status, last_seen_at, and pending task counts.
@@ -412,6 +530,7 @@ def create_mcp_server(router: AgentRouter, roster: RosterBroker | None = None) -
         task_list=task_list,
         task_submit=task_submit,
         task_progress=task_progress,
+        file_send=file_send,
         hub_status=hub_status,
         mausbot_list_bots=mausbot_list_bots,
         mausbot_coordinate=mausbot_coordinate,

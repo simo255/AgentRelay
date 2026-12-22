@@ -30,7 +30,7 @@ class Settings(BaseSettings):
     docs_enabled: bool = False
     agent_api_tokens: str = ""
     oauth_state_path: str = "./data/oauth_state.json"
-    # Images and files received from Muse. Deleted with the messages.
+    # Images and files received from agents. Deleted with the messages.
     files_path: str = "./data/files"
     database_url: str = "sqlite+aiosqlite:///./data/agentRelay.db"
     # Finished tasks and events older than this are deleted. 0 keeps everything.

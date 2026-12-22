@@ -25,6 +25,7 @@ from agentRelay.core.schemas import (
 )
 from agentRelay.db.models import utc_now
 from agentRelay.db.repository import AgentRelayRepository
+from agentRelay.files import MAX_FILES, with_links
 
 if TYPE_CHECKING:
     from agentRelay.auth import AuthenticatedPrincipal
@@ -447,11 +448,46 @@ class AgentRouter:
                     target_agent=task.from_agent,
                     payload={"task_id": task_id, "note": note},
                 )
-                # An agent that says what it is doing needs no reminder yet.
-                for row in await self.repository.deliveries("reply", task_id=task_id):
-                    quiet = timedelta(seconds=self.reply_windows[row.attempt])
-                    await self.repository.postpone_delivery(task_id, "reply", utc_now() + quiet)
+                await self._postpone_reminder(task_id)
         return True
+
+    async def _postpone_reminder(self, task_id: str) -> None:
+        """An agent that shows its work needs no reminder yet."""
+        for row in await self.repository.deliveries("reply", task_id=task_id):
+            quiet = timedelta(seconds=self.reply_windows[row.attempt])
+            await self.repository.postpone_delivery(task_id, "reply", utc_now() + quiet)
+
+    async def check_file(
+        self,
+        task_id: str,
+        agent_id: str,
+        count: int = 1,
+        caller_principal: AuthenticatedPrincipal | None = None,
+    ) -> None:
+        """Refuse files for a task that is not the agent's own, is closed or has enough."""
+        agent_id = normalize_agent(agent_id)
+        self._enforce_caller_identity(agent_id, caller_principal)
+        task = await self.repository.get_task(task_id)
+        # The same answer for a task of another agent, so IDs cannot be tested.
+        if task is None or task.to_agent != agent_id:
+            raise ValueError(f"Task '{task_id}' not found")
+        await self._mark_seen(agent_id, caller_principal)
+        if task.status == "completed" or (
+            task.status == "failed" and task.error_message not in ACCEPTS_LATE_REPLY
+        ):
+            raise ValueError(f"Task '{task_id}' is already finalized, so it accepts no file")
+        if len(await self.repository.task_files(task_id)) + count > MAX_FILES:
+            raise ValueError(f"A reply can have at most {MAX_FILES} files")
+
+    async def add_file(self, task_id: str, agent_id: str, url: str) -> None:
+        """Attach a stored file to the reply that the agent has not sent yet."""
+        async with self._get_task_lock(task_id):
+            await self.check_file(task_id, agent_id)
+            await self.repository.log_event(
+                event_type="task_file", source_agent=normalize_agent(agent_id),
+                payload_json={"task_id": task_id, "url": url},
+            )
+            await self._postpone_reminder(task_id)
 
     async def wait_for_progress(
         self, task_id: str, seen: int = 0, timeout_sec: float = 0.0
@@ -509,6 +545,7 @@ class AgentRouter:
             if caller_principal is None:
                 # A direct worker carried the reply, so the agent itself was just active.
                 await self.repository.touch_agent(agent_id)
+            result = with_links(result, await self.repository.task_files(task_id))
             updated = await self.repository.transition_task_status(
                 task_id=task_id,
                 allowed_from=allowed,

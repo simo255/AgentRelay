@@ -111,7 +111,7 @@ What must still happen for an open task. Rows are deleted when the task closes.
 ### Exposed MCP Tools & Events
 1. `task_assign(from_agent, to_agent, title, instructions, wake_target=True)`
 2. `task_list(agent_id, status="pending")`
-3. `task_submit(task_id, agent_id, result, status="completed")`
+3. `task_submit(task_id, agent_id, result, status="completed")`, preceded by `file_send(agent_id, task_id, name, text | base64_data | files)` for each file of the reply ([files](docs/files.md))
 4. `task_progress(task_id, agent_id, note)`
 5. `hub_status()`
 6. `mausbot_list_bots`, `mausbot_coordinate`, `mausbot_assignment_status`: see `docs/bot-delegation.md`

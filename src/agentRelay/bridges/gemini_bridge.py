@@ -186,7 +186,7 @@ class GeminiDirect:
             # The user approves in Gemini, so other messages must not wait for that.
             if not answer and channel and await self._approved(task.id, channel):
                 answer = "I passed on your message. The reply will arrive here."
-            if answer:
+            if answer or await self.router.repository.task_files(task.id):
                 await self.router.submit_task(task.id, "gemini", answer)
             else:
                 await self.router.cancel_task(task.id, NO_ANSWER)
