@@ -88,28 +88,39 @@ async def test_agents_can_read_errors(client, tool, args, message):
 
 
 def test_old_chat_history_is_forgotten(tmp_path):
-    path = tmp_path / "sessions.json"
     day = 86400
     turn = [{"role": "user", "text": "secret"}]
     rows = [
         {"session_id": name, "target_agent": "muse", "history": turn, **extra}
         for name, extra in (
             ("old", {"updated_at": time.time() - 91 * day}),
+            ("old_closed", {"updated_at": time.time() - 91 * day, "closed": True}),
             ("recent", {"updated_at": time.time() - 89 * day}),
             ("legacy", {}),
         )
     ]
 
-    def saved(days: int) -> dict:
+    def saved(days: int) -> tuple[ACPSessionStore, dict]:
+        sub = tmp_path / f"days_{days}"
+        sub.mkdir()
+        path = sub / "sessions.json"
         path.write_text(json.dumps({"sessions": rows}), encoding="utf-8")
         store = ACPSessionStore(path, days)
         store.save()
-        data = json.loads(path.read_text(encoding="utf-8"))["sessions"]
-        assert store.get("old").history == data[0]["history"]
-        return {row["session_id"]: row for row in data}
+        data = [
+            json.loads(p.read_text(encoding="utf-8"))
+            for p in sorted(store.sessions_dir.glob("*.json"))
+        ]
+        by_id = {row["session_id"]: row for row in data}
+        assert store.get("old").history == by_id["old"]["history"]
+        return store, by_id
 
-    kept = saved(90)
+    store90, kept = saved(90)
     assert kept["old"]["history"] == []
+    assert "old_closed" not in kept and store90.get("old_closed") is None
     assert kept["recent"]["history"] == kept["legacy"]["history"] == turn
     assert kept["legacy"]["updated_at"] > time.time() - 60
-    assert saved(0)["old"]["history"] == turn
+
+    store0, kept0 = saved(0)
+    assert kept0["old"]["history"] == turn
+    assert kept0["old_closed"]["history"] == turn and store0.get("old_closed") is not None

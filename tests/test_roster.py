@@ -202,7 +202,8 @@ async def test_lock_on_restore_and_no_secret(client, tmp_path, monkeypatch):
     assert gw.native[sid].thread == "thread"
     await msg("load", sessionId=sid, mcpServers=[])
     assert sid not in gw.native
-    assert "private_value" not in path.read_text() + json.dumps(sent)
+    persisted = "".join(p.read_text(encoding="utf-8") for p in store.sessions_dir.glob("*.json"))
+    assert persisted and "private_value" not in persisted + json.dumps(sent)
     assert native.Native.discover([server], "different") is None
 
 

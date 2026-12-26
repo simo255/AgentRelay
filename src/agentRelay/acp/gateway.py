@@ -352,7 +352,7 @@ class ACPGateway:
             if session.session_id in self._cancel_requested:
                 raise asyncio.CancelledError
             session.active_task_id = task_id
-            self.store.save()
+            await self.store.save_async(session.session_id)
             if native:
                 try:
                     def current() -> ChatTools | None:
@@ -437,7 +437,7 @@ class ACPGateway:
             self._creating.discard(session.session_id)
             self._cancel_requested.discard(session.session_id)
             session.active_task_id = None
-            self.store.save()
+            await self.store.save_async(session.session_id)
 
     def _bind_native(self, session: ACPSession, params: dict) -> None:
         self.native.pop(session.session_id, None)
@@ -482,7 +482,7 @@ class ACPGateway:
 
         if method == "session/new":
             cwd = str(params.get("cwd", ""))
-            session = self.store.create(target_agent=self.default_target, cwd=cwd)
+            session = await self.store.create_async(target_agent=self.default_target, cwd=cwd)
             self._bind_native(session, params)
             await self._reply(
                 req_id,
@@ -495,7 +495,7 @@ class ACPGateway:
 
         if method in {"session/load", "session/resume"}:
             session_id = str(params.get("sessionId", ""))
-            session = self.store.get(session_id)
+            session = await self.store.get_async(session_id)
             if session is None:
                 await self._reply_error(req_id, -32002, f"Session not found: {session_id}")
                 return
@@ -506,7 +506,7 @@ class ACPGateway:
                 await self._reply_error(req_id, -32602, "Wrong provider for this bot")
                 return
             session.closed = False
-            self.store.save()
+            await self.store.save_async(session.session_id)
             self._bind_native(session, params)
             await self._reply(
                 req_id,
@@ -519,7 +519,7 @@ class ACPGateway:
 
         if method in {"session/set_config_option", "session/set_model"}:
             session_id = str(params.get("sessionId", ""))
-            session = self.store.get(session_id)
+            session = await self.store.get_async(session_id)
             if session is None:
                 await self._reply_error(req_id, -32002, f"Session not found: {session_id}")
                 return
@@ -531,7 +531,7 @@ class ACPGateway:
                 return
             if candidate in CHAT_AGENTS:
                 session.target_agent = candidate
-                self.store.save()
+                await self.store.save_async(session.session_id)
             await self._reply(
                 req_id,
                 {"configOptions": _config_options(session.target_agent, self.locked)},
@@ -540,11 +540,11 @@ class ACPGateway:
 
         if method == "session/close":
             session_id = str(params.get("sessionId", ""))
-            session = self.store.get(session_id)
+            session = await self.store.get_async(session_id)
             if session is not None:
                 self.native.pop(session_id, None)
                 session.closed = True
-                self.store.save()
+                await self.store.save_async(session.session_id)
             await self._reply(req_id, {})
             return
 
@@ -560,7 +560,7 @@ class ACPGateway:
                 elif self._queues[session_id]:
                     cancelled_id, _ = self._queues[session_id].popleft()
                     await self._reply(cancelled_id, {"stopReason": "cancelled"})
-            elif (session := self.store.get(session_id)) and session.active_task_id:
+            elif (session := await self.store.get_async(session_id)) and session.active_task_id:
                 await self._cancel_relay_task(client, session.active_task_id)
             if req_id is not None:
                 await self._reply(req_id, {})
@@ -568,7 +568,7 @@ class ACPGateway:
 
         if method == "session/prompt":
             session_id = str(params.get("sessionId", ""))
-            session = self.store.get(session_id)
+            session = await self.store.get_async(session_id)
             if session is None:
                 await self._reply_error(req_id, -32002, f"Session not found: {session_id}")
                 return
@@ -607,9 +607,9 @@ class ACPGateway:
             await self._reply_error(req_id, -32601, f"Method not found: {method}")
 
     async def _clean_daily(self) -> None:
-        """Saving also drops expired chat history, at startup and then once a day."""
+        """Drop expired chat history and evict expired closed sessions daily."""
         while True:
-            self.store.save()
+            await self.store.clean_expired_async()
             await asyncio.sleep(CLEANUP_EVERY_SEC)
 
     async def _stop_turns(self) -> None:
