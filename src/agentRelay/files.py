@@ -182,7 +182,7 @@ router = APIRouter(include_in_schema=False)
 
 @router.api_route("/files/{token}/{name}", methods=["GET", "HEAD"])
 async def read_file(request: Request, token: str, name: str) -> FileResponse:
-    path = request.app.state.files.find(token, name)
+    path = await asyncio.to_thread(request.app.state.files.find, token, name)
     if path is None:
         raise HTTPException(status_code=404, detail="File not found")
     image = IMAGES.get(path.suffix.lower())
@@ -205,7 +205,7 @@ async def upload_file(request: Request, token: str, name: str) -> JSONResponse:
     store, agents = request.app.state.files, request.app.state.router
     if request.headers.get("content-type", "").startswith("multipart/"):
         raise HTTPException(status_code=415, detail="Send the raw file, for example with curl -T")
-    owner = store.open_upload(token, name)
+    owner = await asyncio.to_thread(store.open_upload, token, name)
     if owner is None:
         raise HTTPException(status_code=404, detail="Unknown, used or expired upload address")
     data = None
@@ -221,5 +221,5 @@ async def upload_file(request: Request, token: str, name: str) -> JSONResponse:
             status_code=413 if str(exc) == TOO_LARGE else 400, detail=str(exc)
         ) from None
     finally:
-        store.close_upload(token, name, data)
+        await asyncio.shield(asyncio.to_thread(store.close_upload, token, name, data))
     return JSONResponse({"received": len(body), "link": file_link(store.url(token, name))}, 201)

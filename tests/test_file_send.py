@@ -1,7 +1,10 @@
 """Files that any agent sends with the file_send tool."""
 
+import asyncio
 import base64
 import functools
+import threading
+import time
 
 import httpx
 import pytest
@@ -10,7 +13,8 @@ from test_files import PNG
 from agentRelay import files as files_module
 from agentRelay.auth import AuthenticatedPrincipal, current_principal
 from agentRelay.core.router import CHAT_TIMEOUT
-from agentRelay.files import MAX_FILES, download, file_link, named, with_links
+from agentRelay.files import MAX_FILES, TOO_LARGE, download, file_link, named, with_links
+from agentRelay.mcp_server import server as server_module
 
 HEADERS = {"Accept": "application/json, text/event-stream"}
 
@@ -227,3 +231,165 @@ def test_names_and_links():
     assert named("page", "text/html; charset=utf-8") == "page.html"
     assert file_link("https://r/files/t/a%20b.png") == "![a b.png](https://r/files/t/a%20b.png)"
     assert with_links("text\n", []) == "text\n"
+
+
+async def _measure_event_loop_lag(coro, interval: float = 0.005):
+    stop = False
+    started = asyncio.Event()
+    max_lag_ms = 0.0
+    ticks = 0
+
+    async def probe():
+        nonlocal max_lag_ms, ticks
+        started.set()
+        while not stop:
+            t0 = time.perf_counter()
+            await asyncio.sleep(interval)
+            ticks += 1
+            lag_ms = (time.perf_counter() - t0 - interval) * 1000
+            if lag_ms > max_lag_ms:
+                max_lag_ms = lag_ms
+
+    task = asyncio.create_task(probe())
+    await started.wait()
+    await asyncio.sleep(0)
+    try:
+        result = await coro
+    finally:
+        stop = True
+        await task
+    return result, max_lag_ms, ticks
+
+
+async def test_large_uploads_do_not_block_event_loop(app_instance, client, tools):
+    payload = b"A" * (10 * 2**20)
+    b64_payload = base64.b64encode(payload).decode()
+
+    slot = await tools.file_send("dots", name="ten_mb.bin")
+    url = slot["upload_url"]
+    put_resp, put_lag_ms, put_ticks = await _measure_event_loop_lag(
+        client.put(url, content=payload)
+    )
+    assert put_resp.status_code == 201
+    assert (await client.get(url)).content == payload
+    assert put_ticks >= 1
+    assert put_lag_ms < 150, f"PUT event-loop lag too high: {put_lag_ms:.2f} ms"
+
+    sent, b64_lag_ms, b64_ticks = await _measure_event_loop_lag(
+        tools.file_send("dots", name="ten_mb_b64.bin", base64_data=b64_payload)
+    )
+    assert sent["sent"] is True
+    b64_url = sent["links"][0].split("(")[1][:-1]
+    assert (await client.get(b64_url)).content == payload
+    assert b64_ticks >= 2
+    assert b64_lag_ms < 150, f"file_send base64 event-loop lag too high: {b64_lag_ms:.2f} ms"
+
+
+async def test_oversized_base64_rejected_before_decode(app_instance, tools, monkeypatch):
+    monkeypatch.setattr(server_module, "MAX_FILE_BYTES", 10)
+    # 13 bytes -> 20 base64 chars, exceeding ((10 + 2) // 3) * 4 == 16.
+    oversized_b64 = "data:application/octet-stream;base64, " + base64.b64encode(b"x" * 13).decode()
+
+    def fail_decode(*args, **kwargs):
+        pytest.fail("base64.b64decode should not be called for oversized payloads")
+
+    monkeypatch.setattr(server_module.base64, "b64decode", fail_decode)
+    with pytest.raises(Exception, match=TOO_LARGE):
+        await tools.file_send("dots", name="huge.bin", base64_data=oversized_b64)
+    assert not list(app_instance.state.files.root.glob("*"))
+
+
+async def test_exact_base64_size_limit_when_not_divisible_by_three(
+    app_instance, tools, monkeypatch
+):
+    monkeypatch.setattr(server_module, "MAX_FILE_BYTES", 10)
+    # 11 bytes -> 16 base64 chars (passes pre-decode ceiling 16, caught by post-decode check).
+    eleven_bytes_b64 = base64.b64encode(b"x" * 11).decode()
+    with pytest.raises(Exception, match=TOO_LARGE):
+        await tools.file_send("dots", name="eleven.bin", base64_data=eleven_bytes_b64)
+
+    # 10 bytes -> 16 base64 chars (exact limit, must succeed).
+    ten_bytes_b64 = (
+        "data:application/octet-stream;base64,\n " + base64.b64encode(b"x" * 10).decode()
+    )
+    sent = await tools.file_send("dots", name="ten.bin", base64_data=ten_bytes_b64)
+    assert sent["sent"] is True
+
+    # Padding followed by trailing data across chunk boundary must be rejected.
+    monkeypatch.setattr(server_module, "_BASE64_CHUNK_CHARS", 4)
+    with pytest.raises(Exception, match="not valid base64"):
+        await tools.file_send("dots", name="bad.bin", base64_data="AA==AAAA")
+
+
+async def test_file_routes_and_base64_decode_run_on_worker_threads(
+    app_instance, client, tools, monkeypatch
+):
+    loop_tid = threading.get_ident()
+    store = app_instance.state.files
+    seen: dict[str, int] = {}
+
+    orig_open = store.open_upload
+    orig_close = store.close_upload
+    orig_find = store.find
+    orig_decode = server_module._decode_base64
+
+    def spy_open(*args, **kwargs):
+        seen["open_upload"] = threading.get_ident()
+        return orig_open(*args, **kwargs)
+
+    def spy_close(*args, **kwargs):
+        seen["close_upload"] = threading.get_ident()
+        return orig_close(*args, **kwargs)
+
+    def spy_find(*args, **kwargs):
+        seen["find"] = threading.get_ident()
+        return orig_find(*args, **kwargs)
+
+    def spy_decode(*args, **kwargs):
+        seen["decode_base64"] = threading.get_ident()
+        return orig_decode(*args, **kwargs)
+
+    monkeypatch.setattr(store, "open_upload", spy_open)
+    monkeypatch.setattr(store, "close_upload", spy_close)
+    monkeypatch.setattr(store, "find", spy_find)
+    monkeypatch.setattr(server_module, "_decode_base64", spy_decode)
+
+    slot = await tools.file_send("dots", name="worker.bin")
+    url = slot["upload_url"]
+    assert (await client.put(url, content=b"hello")).status_code == 201
+    assert (await client.get(url)).content == b"hello"
+    sent = await tools.file_send("dots", name="worker_b64.bin", base64_data="aGVsbG8=")
+    assert sent["sent"] is True
+
+    assert set(seen) == {"open_upload", "close_upload", "find", "decode_base64"}
+    for name, tid in seen.items():
+        assert tid != loop_tid, f"{name} ran on the event-loop thread"
+
+
+async def test_cancelled_upload_restores_waiting_slot(app_instance, client, tools, monkeypatch):
+    slot = await tools.file_send("dots", name="retry.bin")
+    url = slot["upload_url"]
+    token = url.split("/files/")[1].split("/")[0]
+    folder = app_instance.state.files.root / token
+
+    orig_read = files_module.read_limited
+    cancelled_once = False
+
+    async def cancel_once(chunks):
+        nonlocal cancelled_once
+        if not cancelled_once:
+            cancelled_once = True
+            raise asyncio.CancelledError()
+        return await orig_read(chunks)
+
+    monkeypatch.setattr(files_module, "read_limited", cancel_once)
+    with pytest.raises(asyncio.CancelledError):
+        await client.put(url, content=b"partial")
+
+    assert (folder / ".waiting").exists()
+    assert not (folder / ".receiving").exists()
+
+    # Retry succeeds after cancellation restored .waiting.
+    done = await client.put(url, content=b"complete")
+    assert done.status_code == 201
+    assert (await client.get(url)).content == b"complete"
