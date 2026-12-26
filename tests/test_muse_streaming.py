@@ -125,3 +125,28 @@ async def test_gateway_streams_muse_without_duplicating_exact_or_suffix(
     )
     assert "".join(chunks_suffix) == "Here is your image\n\n![img.png](https://relay.test/img.png)"
     assert chunks_suffix[-1] == "\n\n![img.png](https://relay.test/img.png)"
+
+
+async def test_muse_direct_dispatches_task_with_attachments(app_instance) -> None:
+    from unittest.mock import Mock
+
+    router = app_instance.state.router
+    started = []
+    fake_direct = SimpleNamespace(start=Mock(side_effect=lambda t: started.append(t.id)))
+    router.muse_direct = fake_direct
+    try:
+        task, result = await router.assign_task(
+            "mausbot",
+            "muse",
+            "Photo",
+            "Look at this",
+            notify_origin=False,
+            muse_private=True,
+            attachment_ids=["file123"],
+        )
+        assert result is not None
+        assert result.delivery_method == "muse_ws"
+        assert task.status == "dispatched"
+        assert started == [task.id]
+    finally:
+        router.muse_direct = None

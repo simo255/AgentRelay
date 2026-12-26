@@ -217,13 +217,18 @@ class AgentRouter:
             task.from_agent, task.to_agent, title, instructions,
             notify_origin=task.notify_origin, app=task.app,
             # A group message never enters Muse's private chat.
-            muse_private=task.context_refs == ["muse_ws"],
+            muse_private="muse_ws" in task.context_refs,
+            attachment_ids=[
+                ref.removeprefix("file:")
+                for ref in task.context_refs
+                if ref.startswith("file:")
+            ],
         )
         return copy
 
     async def dispatch(self, task: TaskRead) -> DispatchResult:
         """Dispatch a task through its bridge, and retry later if the wake-up failed."""
-        if task.to_agent == "muse" and task.context_refs == ["muse_ws"]:
+        if task.to_agent == "muse" and "muse_ws" in task.context_refs:
             if self.muse_direct is not None and task.status == "queued":
                 if await self.repository.claim_muse(task.id):
                     self.muse_direct.start(task)
