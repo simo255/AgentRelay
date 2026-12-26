@@ -171,6 +171,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await agent_router.close()
                 await bridges["muse"].close()
                 await bridges["gemini"].close()
+                await mausbot_bridge.close()
+                await openbot_channel.close()
+                await mcp_event_manager.close()
                 await engine.dispose()
 
     app = FastAPI(

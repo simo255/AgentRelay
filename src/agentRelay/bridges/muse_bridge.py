@@ -30,10 +30,17 @@ QUOTA_RETRY_SEC = 300.0
 
 
 class MuseBridge(InboxBridge):
-    def __init__(self, session_path: str = "", browser_venv: str = "") -> None:
+    def __init__(
+        self,
+        session_path: str = "",
+        browser_venv: str = "",
+        client: httpx.AsyncClient | None = None,
+    ) -> None:
         super().__init__("muse")
         self.session_path = session_path
         self.browser_venv = browser_venv
+        self._client: httpx.AsyncClient | None = client
+        self._owns_client = client is None
         self.worker: asyncio.Task | None = None
         self.idle_timer: asyncio.TimerHandle | None = None
         self.pending: Callable[[], Awaitable[bool]]
@@ -51,6 +58,12 @@ class MuseBridge(InboxBridge):
         self.quota_reader: asyncio.Task | None = None
         self.quota_bundle = ""
         self._quota_lock = asyncio.Lock()
+
+    def _get_client(self) -> httpx.AsyncClient:
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(timeout=TIMEOUT_SEC)
+            self._owns_client = True
+        return self._client
 
     @property
     def retry_wake(self) -> bool:
@@ -95,12 +108,12 @@ class MuseBridge(InboxBridge):
             reason = exc.strerror if isinstance(exc, OSError) else str(exc)
             return self._failed(task, f"Muse session file: {reason}", refused=True)
         try:
-            async with httpx.AsyncClient(timeout=TIMEOUT_SEC) as client:
-                response = await client.post(
-                    f"{ORIGIN}/api/hatch/vm/wake",
-                    json={"vm_id": vm_id, "retry_count": 0},
-                    headers={"Cookie": cookie, "Origin": ORIGIN},
-                )
+            client = self._get_client()
+            response = await client.post(
+                f"{ORIGIN}/api/hatch/vm/wake",
+                json={"vm_id": vm_id, "retry_count": 0},
+                headers={"Cookie": cookie, "Origin": ORIGIN},
+            )
         except httpx.HTTPError as exc:
             return self._failed(task, f"muse.ai unreachable: {type(exc).__name__}", refused=False)
         code = response.status_code
@@ -143,6 +156,10 @@ class MuseBridge(InboxBridge):
         if self.quota_reader and not self.quota_reader.done():
             self.quota_reader.cancel()
             await asyncio.gather(self.quota_reader, return_exceptions=True)
+        if self._client is not None and self._owns_client and not self._client.is_closed:
+            await self._client.aclose()
+        if self._owns_client:
+            self._client = None
 
     def refresh_quota_soon(self) -> None:
         """Read the usage in the background: it can take 50 seconds, and a page must not wait."""
