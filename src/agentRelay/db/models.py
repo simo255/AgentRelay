@@ -9,6 +9,7 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -42,6 +43,20 @@ class Task(Base):
     """Inter-agent task queue item."""
 
     __tablename__ = "tasks"
+    __table_args__ = (
+        Index("ix_tasks_created_at", "created_at"),
+        Index("ix_tasks_to_agent_created_at", "to_agent", "created_at"),
+        Index("ix_tasks_from_agent_created_at", "from_agent", "created_at"),
+        Index(
+            "ix_tasks_to_from_notify_created",
+            "to_agent",
+            "from_agent",
+            "notify_origin",
+            "created_at",
+        ),
+        Index("ix_tasks_to_agent_status", "to_agent", "status"),
+        Index("ix_tasks_status_updated_at", "status", "updated_at"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     parent_task_id: Mapped[str | None] = mapped_column(
@@ -90,6 +105,9 @@ class EventLog(Base):
     """Persistent audit log of hub events."""
 
     __tablename__ = "event_logs"
+    __table_args__ = (
+        Index("ix_event_logs_created_at_id", "created_at", "id"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     event_type: Mapped[str] = mapped_column(String(64), index=True, nullable=False)

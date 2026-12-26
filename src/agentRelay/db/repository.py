@@ -415,7 +415,7 @@ class AgentRelayRepository:
         """Return count of queued/dispatched/in_progress tasks grouped by to_agent."""
         async with self._session_factory() as session:
             stmt = (
-                select(Task.to_agent, func.count(Task.id))
+                select(Task.to_agent, func.count())
                 .where(Task.status.in_(["queued", "dispatched", "in_progress"]))
                 .group_by(Task.to_agent)
             )
@@ -448,7 +448,7 @@ class AgentRelayRepository:
             return await session.scalar(
                 select(func.max(EventLog.created_at)).where(
                     EventLog.event_type == "alert_sent",
-                    EventLog.payload_json["key"].as_string() == key,
+                    func.json_extract(EventLog.payload_json, text("'$.key'")) == key,
                 )
             )
 
@@ -457,7 +457,7 @@ class AgentRelayRepository:
         unique_keys = list(dict.fromkeys(keys))
         if not unique_keys:
             return {}
-        key_col = EventLog.payload_json["key"].as_string()
+        key_col = func.json_extract(EventLog.payload_json, text("'$.key'"))
         result: dict[str, datetime] = {}
         async with self._session_factory() as session:
             for i in range(0, len(unique_keys), _SQLITE_BIND_CHUNK):
@@ -481,7 +481,7 @@ class AgentRelayRepository:
             note = EventLog.payload_json["note"].as_string()
             stmt = select(note).where(
                 EventLog.event_type == "task_progress",
-                EventLog.payload_json["task_id"].as_string() == task_id,
+                func.json_extract(EventLog.payload_json, text("'$.task_id'")) == task_id,
             )
             return list((await session.execute(stmt.order_by(EventLog.id))).scalars())
 
@@ -490,7 +490,7 @@ class AgentRelayRepository:
         async with self._session_factory() as session:
             stmt = select(EventLog.payload_json["url"].as_string()).where(
                 EventLog.event_type == "task_file",
-                EventLog.payload_json["task_id"].as_string() == task_id,
+                func.json_extract(EventLog.payload_json, text("'$.task_id'")) == task_id,
             )
             return list((await session.execute(stmt.order_by(EventLog.id))).scalars())
 
@@ -500,7 +500,9 @@ class AgentRelayRepository:
             stmt = select(EventLog).where(EventLog.created_at >= task.created_at)
             if task.status in {"completed", "failed"}:
                 stmt = stmt.where(EventLog.created_at <= task.updated_at + timedelta(minutes=1))
-            rows = (await session.execute(stmt.order_by(EventLog.id).limit(2000))).scalars().all()
+            rows = (
+                await session.execute(stmt.order_by(EventLog.created_at, EventLog.id).limit(2000))
+            ).scalars().all()
             return [EventLogRead.model_validate(row) for row in rows]
 
     async def events_for_tasks(
