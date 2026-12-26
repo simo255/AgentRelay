@@ -38,6 +38,39 @@ DEFAULT_ACCESS_TOKEN_TTL = 2592000  # 30 days
 OAUTH_RATE_LIMIT_MAX = 10
 OAUTH_RATE_LIMIT_WINDOW_SEC = 60.0
 RATE_BUCKETS_MAX = 1000
+OAUTH_REGISTER_MAX_BODY_BYTES = 16 * 1024  # 16 KiB
+OAUTH_MAX_REDIRECT_URIS = 10
+OAUTH_MAX_REDIRECT_URI_LENGTH = 2048
+OAUTH_MAX_CLIENTS = 100
+OAUTH_UNAPPROVED_CLIENT_TTL_SEC = 3600.0  # 1 hour
+ALLOWED_REDIRECT_URI_PREFIXES = ("https://", "http://localhost", "http://127.0.0.1")
+
+
+class OAuthClientCapacityError(RuntimeError):
+    """Raised when the OAuth client store is full of approved/active clients."""
+
+
+def validate_redirect_uri(uri: Any) -> str:
+    """Validate a single OAuth redirect URI for type, length, and scheme."""
+    if not isinstance(uri, str) or not uri:
+        raise ValueError("Each redirect_uri must be a non-empty string")
+    if len(uri) > OAUTH_MAX_REDIRECT_URI_LENGTH:
+        raise ValueError(
+            f"redirect_uri exceeds maximum length of {OAUTH_MAX_REDIRECT_URI_LENGTH} characters"
+        )
+    if not uri.startswith(ALLOWED_REDIRECT_URI_PREFIXES):
+        raise ValueError("Invalid redirect_uri scheme")
+    return uri
+
+
+def validate_redirect_uris(redirect_uris: Any) -> list[str]:
+    """Validate, bound, and deduplicate a list of OAuth redirect URIs."""
+    if not isinstance(redirect_uris, list) or not redirect_uris:
+        raise ValueError("redirect_uris must be a non-empty list")
+    if len(redirect_uris) > OAUTH_MAX_REDIRECT_URIS:
+        raise ValueError(f"redirect_uris cannot exceed {OAUTH_MAX_REDIRECT_URIS} entries")
+    validated = [validate_redirect_uri(u) for u in redirect_uris]
+    return list(dict.fromkeys(validated))
 
 
 def client_key(request: Request) -> str:
@@ -77,6 +110,8 @@ class OAuthClient:
     client_id: str
     client_name: str
     redirect_uris: list[str] = field(default_factory=list)
+    created_at: float = field(default_factory=time.time)
+    approved: bool = False
 
 
 @dataclass
@@ -142,25 +177,86 @@ class AuthManager:
             logger.warning("Failed to load OAuth state from %s: %s", self._state_path, exc)
             return
 
+        now = time.time()
         for c in data.get("clients", []):
             cid = str(c.get("client_id", ""))
             if cid:
+                raw_created = c.get("created_at")
+                try:
+                    created_at = float(raw_created) if raw_created is not None else now
+                except (TypeError, ValueError):
+                    created_at = now
                 self.clients[cid] = OAuthClient(
                     client_id=cid,
                     client_name=str(c.get("client_name", "MCP Client")),
                     redirect_uris=[str(u) for u in c.get("redirect_uris", [])],
+                    created_at=created_at,
+                    approved=bool(c.get("approved", False)),
                 )
 
         for t in data.get("access_tokens", []):
             tok = str(t.get("token", ""))
             exp = float(t.get("expires_at", 0))
             if tok:
+                client_id = str(t.get("client_id", ""))
                 self.access_tokens[tok] = AccessTokenRecord(
                     token=tok,
-                    client_id=str(t.get("client_id", "")),
+                    client_id=client_id,
                     expires_at=exp,
                     agent_id=str(t.get("agent_id", "dots")),
                 )
+                if client_id in self.clients:
+                    self.clients[client_id].approved = True
+
+    def _is_client_approved(self, client_id: str, now: float) -> bool:
+        """Return True if the client is approved or owns an active token or auth code."""
+        client = self.clients.get(client_id)
+        if client is not None and client.approved:
+            return True
+        if any(
+            t.client_id == client_id and t.expires_at > now
+            for t in self.access_tokens.values()
+        ):
+            return True
+        if any(
+            c.client_id == client_id and c.expires_at > now
+            for c in self.auth_codes.values()
+        ):
+            return True
+        return False
+
+    def _prune_clients(self, now: float | None = None, reserve: int = 0) -> None:
+        """Prune stale unapproved clients and evict oldest unapproved clients over capacity."""
+        current = time.time() if now is None else now
+        self.auth_codes = {
+            k: v for k, v in self.auth_codes.items() if v.expires_at > current
+        }
+
+        stale_ids = [
+            cid
+            for cid, client in self.clients.items()
+            if not self._is_client_approved(cid, current)
+            and (current - client.created_at) >= OAUTH_UNAPPROVED_CLIENT_TTL_SEC
+        ]
+        for cid in stale_ids:
+            del self.clients[cid]
+
+        max_allowed = max(0, OAUTH_MAX_CLIENTS - reserve)
+        if len(self.clients) <= max_allowed:
+            return
+
+        unapproved = sorted(
+            (
+                (client.created_at, cid)
+                for cid, client in self.clients.items()
+                if not self._is_client_approved(cid, current)
+            ),
+            key=lambda item: (item[0], item[1]),
+        )
+        for _, cid in unapproved:
+            if len(self.clients) <= max_allowed:
+                break
+            del self.clients[cid]
 
     def _save_state(self) -> None:
         if not self._state_path:
@@ -174,12 +270,15 @@ class AuthManager:
             k: t for k, t in self.access_tokens.items()
             if t.expires_at > now or t.expires_at == newest[t.agent_id]
         }
+        self._prune_clients(now=now)
         payload = {
             "clients": [
                 {
                     "client_id": c.get_id if hasattr(c, "get_id") else c.client_id,
                     "client_name": c.client_name,
                     "redirect_uris": c.redirect_uris,
+                    "created_at": c.created_at,
+                    "approved": c.approved,
                 }
                 for c in self.clients.values()
             ],
@@ -246,11 +345,18 @@ class AuthManager:
         self, client_name: str, redirect_uris: list[str]
     ) -> OAuthClient:
         """Register a dynamic OAuth client (RFC 7591)."""
+        validated_uris = validate_redirect_uris(redirect_uris)
+        now = time.time()
+        self._prune_clients(now=now, reserve=1)
+        if len(self.clients) >= OAUTH_MAX_CLIENTS:
+            raise OAuthClientCapacityError("Maximum number of registered OAuth clients reached")
         client_id = f"ab_{secrets.token_urlsafe(16)}"
         client = OAuthClient(
             client_id=client_id,
-            client_name=client_name or "MCP Client",
-            redirect_uris=redirect_uris,
+            client_name=(client_name or "MCP Client")[:128],
+            redirect_uris=validated_uris,
+            created_at=now,
+            approved=False,
         )
         self.clients[client_id] = client
         self._save_state()
@@ -258,16 +364,34 @@ class AuthManager:
 
     def ensure_client(self, client_id: str, redirect_uri: str) -> OAuthClient:
         """Return existing client or register it after admin approval (reconnect)."""
+        if redirect_uri and len(redirect_uri) > OAUTH_MAX_REDIRECT_URI_LENGTH:
+            raise ValueError(
+                f"redirect_uri exceeds maximum length of {OAUTH_MAX_REDIRECT_URI_LENGTH} characters"
+            )
         existing = self.clients.get(client_id)
         if existing is not None:
+            changed = not existing.approved
+            existing.approved = True
             if redirect_uri and redirect_uri not in existing.redirect_uris:
+                if len(existing.redirect_uris) >= OAUTH_MAX_REDIRECT_URIS:
+                    raise ValueError(
+                        f"Client cannot exceed {OAUTH_MAX_REDIRECT_URIS} redirect_uris"
+                    )
                 existing.redirect_uris.append(redirect_uri)
+                changed = True
+            if changed:
                 self._save_state()
             return existing
+        now = time.time()
+        self._prune_clients(now=now, reserve=1)
+        if len(self.clients) >= OAUTH_MAX_CLIENTS:
+            raise OAuthClientCapacityError("Maximum number of registered OAuth clients reached")
         client = OAuthClient(
             client_id=client_id,
             client_name=f"MCP Client ({client_id[:12]})",
             redirect_uris=[redirect_uri] if redirect_uri else [],
+            created_at=now,
+            approved=True,
         )
         self.clients[client_id] = client
         self._save_state()
@@ -283,6 +407,8 @@ class AuthManager:
         ttl_seconds: int = 300,
     ) -> str:
         """Issue a short-lived authorization code bound to agent_id."""
+        if client_id in self.clients:
+            self.clients[client_id].approved = True
         code = secrets.token_urlsafe(32)
         self.auth_codes[code] = AuthCodeRecord(
             code=code,
@@ -330,6 +456,8 @@ class AuthManager:
             expires_at=time.time() + ttl_seconds,
             agent_id=record.agent_id,
         )
+        if client_id in self.clients:
+            self.clients[client_id].approved = True
         self.access_tokens[token] = access
         self._save_state()
         return access
@@ -435,18 +563,54 @@ def create_oauth_router(auth_manager: AuthManager) -> APIRouter:
         if not auth_manager.check_rate_limit(f"register:{client_key(request)}"):
             raise HTTPException(status_code=429, detail="Rate limit exceeded")
 
-        body = await request.json()
-        client_name = str(body.get("client_name", "MCP Remote Client"))[:128]
-        redirect_uris = body.get("redirect_uris") or []
-        if not isinstance(redirect_uris, list) or not redirect_uris:
-            raise HTTPException(status_code=400, detail="redirect_uris must be a non-empty list")
-        for u in redirect_uris:
-            if not str(u).startswith(("https://", "http://localhost", "http://127.0.0.1")):
-                raise HTTPException(status_code=400, detail="Invalid redirect_uri scheme")
-        client = auth_manager.register_client(
-            client_name=client_name,
-            redirect_uris=[str(u) for u in redirect_uris],
-        )
+        content_length = request.headers.get("content-length")
+        if content_length is not None:
+            try:
+                if int(content_length) > OAUTH_REGISTER_MAX_BODY_BYTES:
+                    raise HTTPException(
+                        status_code=413, detail="Registration payload too large"
+                    )
+            except ValueError:
+                raise HTTPException(
+                    status_code=400, detail="Invalid Content-Length header"
+                ) from None
+
+        chunks: list[bytes] = []
+        total_bytes = 0
+        async for chunk in request.stream():
+            total_bytes += len(chunk)
+            if total_bytes > OAUTH_REGISTER_MAX_BODY_BYTES:
+                raise HTTPException(
+                    status_code=413, detail="Registration payload too large"
+                )
+            chunks.append(chunk)
+        raw_body = b"".join(chunks)
+
+        try:
+            body = json.loads(raw_body)
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=400, detail="Invalid JSON body") from exc
+
+        if not isinstance(body, dict):
+            raise HTTPException(
+                status_code=400, detail="Registration body must be a JSON object"
+            )
+
+        raw_name = body.get("client_name")
+        client_name = (
+            str(raw_name) if raw_name is not None else "MCP Remote Client"
+        )[:128]
+        try:
+            redirect_uris = validate_redirect_uris(body.get("redirect_uris"))
+            client = auth_manager.register_client(
+                client_name=client_name,
+                redirect_uris=redirect_uris,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except OAuthClientCapacityError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
         return {
             "client_id": client.client_id,
             "client_name": client.client_name,
@@ -548,7 +712,12 @@ def create_oauth_router(auth_manager: AuthManager) -> APIRouter:
         )
         if bound_agent is None:
             raise HTTPException(status_code=400, detail="Choose an agent identity")
-        auth_manager.ensure_client(client_id=client_id, redirect_uri=redirect_uri)
+        try:
+            auth_manager.ensure_client(client_id=client_id, redirect_uri=redirect_uri)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except OAuthClientCapacityError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         code = auth_manager.create_auth_code(
             client_id=client_id,
             redirect_uri=redirect_uri,

@@ -5,12 +5,25 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import json
 import socket
+import time
+from pathlib import Path
 
 import httpx
 import pytest
 
-from agentRelay.auth import AuthenticatedPrincipal
+from agentRelay.auth import (
+    OAUTH_MAX_CLIENTS,
+    OAUTH_MAX_REDIRECT_URI_LENGTH,
+    OAUTH_MAX_REDIRECT_URIS,
+    OAUTH_REGISTER_MAX_BODY_BYTES,
+    OAUTH_UNAPPROVED_CLIENT_TTL_SEC,
+    AccessTokenRecord,
+    AuthenticatedPrincipal,
+    AuthManager,
+    OAuthClient,
+)
 from agentRelay.bridges.base import BaseAgentBridge
 from agentRelay.core.schemas import DispatchResult, TaskRead
 from agentRelay.mcp_server.events import validate_webhook_url
@@ -268,3 +281,210 @@ async def test_unknown_oauth_client_must_choose_an_agent(client, app_instance) -
     })
     principal = app_instance.state.auth_manager.authenticate_bearer(token.json()["access_token"])
     assert principal.agent_id == "muse" and not principal.is_admin
+async def test_oauth_register_rejects_oversized_body_and_unbounded_redirect_uris(
+    client: httpx.AsyncClient, app_instance
+) -> None:
+    auth_manager: AuthManager = app_instance.state.auth_manager
+    state_path = auth_manager._state_path
+    assert state_path is not None
+
+    # Exact regression case: 100 x 10024-char redirect_uris must be rejected with 400 or 413
+    uri = "https://example.invalid/" + ("a" * 10000)
+    oversized_payload = {
+        "client_name": "verify-unbounded-oauth",
+        "redirect_uris": [uri] * 100,
+    }
+    resp = await client.post("/oauth/register", json=oversized_payload)
+    assert resp.status_code in (400, 413)
+    assert len(auth_manager.clients) == 0
+    assert not state_path.exists()
+
+    # Streamed body exceeding 16 KiB without Content-Length must still return 413
+    async def oversized_stream():
+        chunk = b"a" * 4096
+        for _ in range((OAUTH_REGISTER_MAX_BODY_BYTES // 4096) + 2):
+            yield chunk
+
+    streamed = await client.post(
+        "/oauth/register",
+        content=oversized_stream(),
+        headers={"content-type": "application/json"},
+    )
+    assert streamed.status_code == 413
+
+    # Too many redirect_uris (> 10) within body size limit -> 400
+    too_many = await client.post(
+        "/oauth/register",
+        json={
+            "client_name": "Many URIs",
+            "redirect_uris": [
+                f"https://example.invalid/cb/{i}" for i in range(OAUTH_MAX_REDIRECT_URIS + 1)
+            ],
+        },
+    )
+    assert too_many.status_code == 400
+
+    # Single overly long redirect_uri (> 2048 chars) within body size limit -> 400
+    long_uri = "https://example.invalid/" + ("b" * OAUTH_MAX_REDIRECT_URI_LENGTH)
+    too_long = await client.post(
+        "/oauth/register",
+        json={"client_name": "Long URI", "redirect_uris": [long_uri]},
+    )
+    assert too_long.status_code == 400
+
+    # Valid registration deduplicates redirect_uris and keeps oauth_state.json small
+    valid = await client.post(
+        "/oauth/register",
+        json={
+            "client_name": "Legit MCP Client",
+            "redirect_uris": [
+                "https://chatgpt.com/connector/oauth/cb",
+                "https://chatgpt.com/connector/oauth/cb",
+                "http://localhost:8765/callback",
+            ],
+        },
+    )
+    assert valid.status_code == 201
+    data = valid.json()
+    assert data["redirect_uris"] == [
+        "https://chatgpt.com/connector/oauth/cb",
+        "http://localhost:8765/callback",
+    ]
+    assert state_path.exists()
+    assert state_path.stat().st_size < 4096
+
+
+async def test_oauth_client_cap_pruning_and_active_token_protection(
+    client: httpx.AsyncClient, app_instance
+) -> None:
+    auth_manager: AuthManager = app_instance.state.auth_manager
+    now = time.time()
+
+    # Seed one stale unapproved client and one old client with an active token
+    auth_manager.clients["stale-unapproved"] = OAuthClient(
+        client_id="stale-unapproved",
+        client_name="Stale",
+        redirect_uris=["https://example.invalid/stale"],
+        created_at=now - OAUTH_UNAPPROVED_CLIENT_TTL_SEC - 60,
+        approved=False,
+    )
+    auth_manager.clients["active-token-client"] = OAuthClient(
+        client_id="active-token-client",
+        client_name="Active",
+        redirect_uris=["https://example.invalid/active"],
+        created_at=now - OAUTH_UNAPPROVED_CLIENT_TTL_SEC - 120,
+        approved=False,
+    )
+    auth_manager.access_tokens["tok-active"] = AccessTokenRecord(
+        token="tok-active",
+        client_id="active-token-client",
+        expires_at=now + 3600,
+        agent_id="dots",
+    )
+
+    # Fill remaining slots up to OAUTH_MAX_CLIENTS with fresh unapproved clients
+    base_ts = now - 500
+    for i in range(OAUTH_MAX_CLIENTS - 1):
+        cid = f"unapproved-{i:03d}"
+        auth_manager.clients[cid] = OAuthClient(
+            client_id=cid,
+            client_name=f"Unapproved {i}",
+            redirect_uris=["https://example.invalid/cb"],
+            created_at=base_ts + i,
+            approved=False,
+        )
+
+    # Registering a new client prunes stale client and evicts oldest unapproved client
+    resp = await client.post(
+        "/oauth/register",
+        json={"client_name": "Fresh", "redirect_uris": ["https://chatgpt.com/cb"]},
+    )
+    assert resp.status_code == 201
+    assert "stale-unapproved" not in auth_manager.clients
+    assert "unapproved-000" not in auth_manager.clients
+    assert "active-token-client" in auth_manager.clients
+    assert len(auth_manager.clients) == OAUTH_MAX_CLIENTS
+
+    # If all slots are occupied by approved/active clients, registration fails with 503
+    for cl in auth_manager.clients.values():
+        cl.approved = True
+
+    full_resp = await client.post(
+        "/oauth/register",
+        json={"client_name": "Overflow", "redirect_uris": ["https://chatgpt.com/cb"]},
+    )
+    assert full_resp.status_code == 503
+    assert len(auth_manager.clients) == OAUTH_MAX_CLIENTS
+    assert "active-token-client" in auth_manager.clients
+
+
+async def test_ensure_client_enforces_redirect_uri_bounds(
+    client: httpx.AsyncClient, app_instance
+) -> None:
+    auth_manager: AuthManager = app_instance.state.auth_manager
+    registered = auth_manager.register_client(
+        client_name="Bounded",
+        redirect_uris=[
+            f"https://example.invalid/cb/{i}" for i in range(OAUTH_MAX_REDIRECT_URIS)
+        ],
+    )
+
+    # Existing URI is allowed on reconnect
+    auth_manager.ensure_client(registered.client_id, "https://example.invalid/cb/0")
+    assert len(auth_manager.clients[registered.client_id].redirect_uris) == OAUTH_MAX_REDIRECT_URIS
+
+    # Adding an 11th distinct redirect_uri must be rejected
+    with pytest.raises(ValueError, match="redirect_uris"):
+        auth_manager.ensure_client(registered.client_id, "https://example.invalid/cb/extra")
+
+    # Overly long redirect_uri must be rejected by both ensure_client and /oauth/authorize
+    long_uri = "https://example.invalid/" + ("x" * OAUTH_MAX_REDIRECT_URI_LENGTH)
+    with pytest.raises(ValueError, match="maximum length"):
+        auth_manager.ensure_client("reconnect-long", long_uri)
+
+    resp = await client.post(
+        "/oauth/authorize",
+        data={
+            "client_id": "reconnect-long",
+            "redirect_uri": long_uri,
+            "code_challenge": "challenge123",
+            "agent_id": "dots",
+            "admin_password": auth_manager.settings.hub_oauth_admin_password,
+        },
+    )
+    assert resp.status_code == 400
+
+
+def test_load_state_backward_compatible_without_created_at(test_settings) -> None:
+    state_path = test_settings.oauth_state_path
+    legacy_state = {
+        "clients": [
+            {
+                "client_id": "legacy-active",
+                "client_name": "Legacy Active",
+                "redirect_uris": ["https://chatgpt.com/connector/oauth/cb"],
+            },
+            {
+                "client_id": "legacy-unapproved",
+                "client_name": "Legacy Unapproved",
+                "redirect_uris": ["https://example.invalid/cb"],
+            },
+        ],
+        "access_tokens": [
+            {
+                "token": "legacy-tok",
+                "client_id": "legacy-active",
+                "expires_at": time.time() + 3600,
+                "agent_id": "dots",
+            }
+        ],
+    }
+    Path(state_path).write_text(json.dumps(legacy_state), encoding="utf-8")
+
+    manager = AuthManager(test_settings)
+    assert "legacy-active" in manager.clients
+    assert "legacy-unapproved" in manager.clients
+    assert manager.clients["legacy-active"].approved is True
+    assert manager.clients["legacy-unapproved"].approved is False
+    assert manager.clients["legacy-unapproved"].created_at > 0
+    assert manager.verify_bearer_token("legacy-tok") is True
