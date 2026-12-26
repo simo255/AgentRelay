@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from agentRelay.auth import AuthenticatedPrincipal, require_api_auth, require_api_principal
 from agentRelay.core.router import CHAT_TIMEOUT, AgentRouter
 from agentRelay.core.schemas import DispatchResult, HubStatusRead, TaskCreate, TaskRead, TaskSubmit
+from agentRelay.files import TOO_LARGE, file_link, named, read_limited, safe_name
 
 router = APIRouter(prefix="/api", tags=["tasks"], dependencies=[Depends(require_api_auth)])
 
@@ -63,6 +64,34 @@ async def list_tasks(
         limit=limit,
         participant=None if principal.is_admin else principal.agent_id,
     )
+
+
+@router.post("/files", status_code=201)
+async def upload_inbound_file(
+    request: Request,
+    name: str = Query(default="file", min_length=1, max_length=255),
+    principal: AuthenticatedPrincipal = Depends(require_api_principal),
+) -> dict[str, Any]:
+    """Store an attachment sent from an ACP chat app (admin gateway token only)."""
+    if not principal.is_admin:
+        raise HTTPException(status_code=403, detail="Admin token required")
+    mime = request.headers.get("content-type", "").split(";")[0].strip()
+    try:
+        body = await read_limited(request.stream())
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=413 if str(exc) == TOO_LARGE else 400, detail=str(exc)
+        ) from None
+    if not body:
+        raise HTTPException(status_code=400, detail="The file is empty")
+    stored_name = safe_name(named(name, mime))
+    url = await asyncio.to_thread(request.app.state.files.save, stored_name, body)
+    return {
+        "url": url,
+        "name": stored_name,
+        "size": len(body),
+        "link": file_link(url),
+    }
 
 
 @router.get("/tasks/{task_id}", response_model=TaskRead)

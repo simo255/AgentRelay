@@ -1,0 +1,257 @@
+"""Inbound ACP attachments: API upload, extraction, formatting, and gateway delivery."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import io
+import zipfile
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from agentRelay.acp.attachments import (
+    MAX_INLINE_CHARS,
+    extract_attachments,
+    extract_text,
+    format_attachments,
+)
+from agentRelay.acp.gateway import ACPGateway
+from agentRelay.acp.sessions import ACPSessionStore
+
+PNG_1X1 = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+)
+
+
+def _make_docx(paragraphs: list[str]) -> bytes:
+    buf = io.BytesIO()
+    body = "".join(
+        f"<w:p><w:r><w:t>{p}</w:t></w:r></w:p>" for p in paragraphs
+    )
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        f"<w:body>{body}</w:body></w:document>"
+    )
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("word/document.xml", xml.encode("utf-8"))
+    return buf.getvalue()
+
+
+async def test_upload_inbound_file_admin_only(client: httpx.AsyncClient) -> None:
+    denied = await client.post(
+        "/api/files",
+        params={"name": "note.txt"},
+        content=b"hello",
+        headers={"Authorization": "Bearer dots-only-token", "Content-Type": "text/plain"},
+    )
+    assert denied.status_code == 403
+
+    empty = await client.post(
+        "/api/files",
+        params={"name": "empty.txt"},
+        content=b"",
+        headers={"Authorization": "Bearer test-secret-token", "Content-Type": "text/plain"},
+    )
+    assert empty.status_code == 400
+
+    ok = await client.post(
+        "/api/files",
+        params={"name": "shot"},
+        content=PNG_1X1,
+        headers={"Authorization": "Bearer test-secret-token", "Content-Type": "image/png"},
+    )
+    assert ok.status_code == 201
+    payload = ok.json()
+    assert payload["name"] == "shot.png"
+    assert payload["size"] == len(PNG_1X1)
+    assert payload["link"].startswith("![shot.png](")
+    fetched = await client.get(payload["url"])
+    assert fetched.status_code == 200 and fetched.content == PNG_1X1
+
+
+async def test_extract_and_format_all_attachment_types(tmp_path: Path) -> None:
+    local_file = tmp_path / "notes.md"
+    local_file.write_text("# Hello\nWorld", encoding="utf-8")
+    docx_bytes = _make_docx(["First paragraph", "Second paragraph"])
+    pdf_bytes = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\nfake"
+
+    prompt = [
+        {"type": "image", "mimeType": "image/png", "data": base64.b64encode(PNG_1X1).decode()},
+        {
+            "type": "resource",
+            "resource": {
+                "uri": "file:///data/prices.csv",
+                "mimeType": "text/csv",
+                "text": "item,price\napple,2\n",
+            },
+        },
+        {
+            "type": "resource",
+            "resource": {
+                "uri": "file:///docs/report.docx",
+                "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "blob": base64.b64encode(docx_bytes).decode(),
+            },
+        },
+        {
+            "type": "resource",
+            "resource": {
+                "uri": "file:///docs/doc.pdf",
+                "mimeType": "application/pdf",
+                "blob": base64.b64encode(pdf_bytes).decode(),
+            },
+        },
+        {
+            "type": "resource_link",
+            "uri": local_file.as_uri(),
+            "name": "notes.md",
+            "mimeType": "text/markdown",
+        },
+    ]
+
+    attachments = extract_attachments(prompt)
+    assert len(attachments) == 5
+    assert extract_text(attachments[2]) == "First paragraph\nSecond paragraph"
+    assert extract_text(attachments[3]) is None
+
+    async def fake_upload(name: str, mime: str, data: bytes) -> dict[str, Any]:
+        is_img = mime.startswith("image/")
+        prefix = "!" if is_img else ""
+        return {"url": f"https://relay.test/{name}", "link": f"{prefix}[{name}](https://relay.test/{name})"}
+
+    formatted = await format_attachments(attachments, fake_upload)
+    assert "Attached image: ![image.png](https://relay.test/image.png)" in formatted
+    assert "Attached file: [prices.csv](https://relay.test/prices.csv)" in formatted
+    assert "item,price" in formatted
+    assert "First paragraph\nSecond paragraph" in formatted
+    assert "Attached file: [doc.pdf](https://relay.test/doc.pdf)" in formatted
+    assert "%PDF" not in formatted
+    assert "# Hello\nWorld" in formatted
+
+
+async def test_large_text_attachment_is_truncated() -> None:
+    big_text = "A" * (MAX_INLINE_CHARS + 500)
+    attachments = extract_attachments([
+        {"type": "resource", "resource": {"name": "big.txt", "mimeType": "text/plain", "text": big_text}}
+    ])
+
+    async def fake_upload(name: str, _mime: str, _data: bytes) -> dict[str, Any]:
+        return {"url": f"https://relay.test/{name}", "link": f"[{name}](https://relay.test/{name})"}
+
+    formatted = await format_attachments(attachments, fake_upload)
+    assert "...[truncated]" in formatted
+    assert len(formatted) < MAX_INLINE_CHARS + 200
+
+
+async def test_gateway_capabilities_and_inbound_attachments(
+    client: httpx.AsyncClient, app_instance, tmp_path: Path
+) -> None:
+    from agentRelay.bridges.gemini_bridge import GeminiDirect
+
+    router = app_instance.state.router
+    direct = router.gemini_direct = GeminiDirect(router, str(tmp_path / "session.json"))
+    direct.session_path.write_text("{}", encoding="utf-8")
+    router.bridges["gemini"].direct = direct
+
+    received: list[tuple[str, str | None]] = []
+
+    def fake_deliver(prompt: str, thread_key: str | None = None) -> str:
+        received.append((prompt, thread_key))
+        return "Got it"
+
+    direct._deliver = fake_deliver
+    sent: list[dict[str, Any]] = []
+
+    async def writer(obj: dict[str, Any]) -> None:
+        sent.append(obj)
+
+    gw = ACPGateway(
+        base_url="http://testserver",
+        token="test-secret-token",
+        default_target="gemini",
+        timeout_sec=30,
+        session_store=ACPSessionStore(tmp_path / "acp.json"),
+        write_line=writer,
+    )
+
+    await gw.handle_message({"id": 1, "method": "initialize", "params": {}}, client)
+    caps = sent[-1]["result"]["agentCapabilities"]["promptCapabilities"]
+    assert caps["image"] is True
+    assert caps["embeddedContext"] is True
+
+    await gw.handle_message({"id": 2, "method": "session/new", "params": {}}, client)
+    sid = sent[-1]["result"]["sessionId"]
+
+    # Image-only turn (no text block)
+    await gw.handle_message(
+        {
+            "id": 3,
+            "method": "session/prompt",
+            "params": {
+                "sessionId": sid,
+                "prompt": [
+                    {
+                        "type": "image",
+                        "mimeType": "image/png",
+                        "data": base64.b64encode(PNG_1X1).decode(),
+                    }
+                ],
+            },
+        },
+        client,
+    )
+    await asyncio.gather(*gw._inflight_prompts.values(), return_exceptions=True)
+    assert "Attached image: ![image.png](" in received[0][0]
+    assert received[0][1] == f"acp:{sid}"
+
+    # Text + embedded CSV resource
+    await gw.handle_message(
+        {
+            "id": 4,
+            "method": "session/prompt",
+            "params": {
+                "sessionId": sid,
+                "prompt": [
+                    {"type": "text", "text": "Summarize this CSV"},
+                    {
+                        "type": "resource",
+                        "resource": {
+                            "uri": "file:///tmp/data.csv",
+                            "mimeType": "text/csv",
+                            "text": "col\n42\n",
+                        },
+                    },
+                ],
+            },
+        },
+        client,
+    )
+    await asyncio.gather(*gw._inflight_prompts.values(), return_exceptions=True)
+    assert "Summarize this CSV" in received[1][0]
+    assert "col\n42" in received[1][0]
+
+    # /new + image resets thread and immediately sends the image in :g1
+    await gw.handle_message(
+        {
+            "id": 5,
+            "method": "session/prompt",
+            "params": {
+                "sessionId": sid,
+                "prompt": [
+                    {"type": "text", "text": "/new"},
+                    {
+                        "type": "image",
+                        "mimeType": "image/png",
+                        "data": base64.b64encode(PNG_1X1).decode(),
+                    },
+                ],
+            },
+        },
+        client,
+    )
+    await asyncio.gather(*gw._inflight_prompts.values(), return_exceptions=True)
+    assert "Attached image: ![image.png](" in received[2][0]
+    assert received[2][1] == f"acp:{sid}:g1"

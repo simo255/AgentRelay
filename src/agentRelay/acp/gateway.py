@@ -18,6 +18,7 @@ import httpx
 
 from agentRelay import __version__
 from agentRelay.acp.apps import connect_tools, local_reply, message_text, prompt_for_agent
+from agentRelay.acp.attachments import Attachment, extract_attachments, format_attachments
 from agentRelay.acp.base import Access, ChatTools, Turn
 from agentRelay.acp.sessions import ACPSession, ACPSessionStore
 from agentRelay.core.agents import AGENTS, BOT_ID_SETTINGS, CHAT_AGENTS, GEMINI_NOT_STOPPED
@@ -103,7 +104,7 @@ class ACPGateway:
         self._cancel_requested: set[str] = set()
         # The step shown as running in the chat, for each task.
         self._open_steps: dict[str, str] = {}
-        self._queues: dict[str, deque[tuple[Any, str]]] = {}
+        self._queues: dict[str, deque[tuple[Any, str, list[Attachment]]]] = {}
         self._processed_requests: set[str] = set()
 
     def _headers(self) -> dict[str, str]:
@@ -147,10 +148,12 @@ class ACPGateway:
         """Wait while the server restarts. A refused connection means that it received nothing,
         so trying again cannot send a message twice."""
         deadline = time.monotonic() + RESTART_WAIT_SEC
+        extra_headers = options.pop("headers", None)
+        headers = {**self._headers(), **(extra_headers or {})}
         while True:
             try:
                 resp = await client.post(
-                    f"{self.base_url}{path}", headers=self._headers(), **options
+                    f"{self.base_url}{path}", headers=headers, **options
                 )
                 resp.raise_for_status()
                 return resp
@@ -161,6 +164,23 @@ class ACPGateway:
                     raise
                 logger.warning("AgentRelay unreachable, trying again")
                 await asyncio.sleep(RECONNECT_DELAY)
+
+    async def _upload_attachment(
+        self, client: httpx.AsyncClient, sid: str, name: str, mime_type: str, data: bytes
+    ) -> dict[str, Any] | None:
+        try:
+            resp = await self._post_when_up(
+                client,
+                sid,
+                "/api/files",
+                params={"name": name},
+                content=data,
+                headers={"Content-Type": mime_type or "application/octet-stream"},
+            )
+            return dict(resp.json())
+        except Exception as exc:
+            logger.warning("Failed to upload attachment %s: %s", name, exc)
+            return None
 
     async def _create_relay_task(
         self,
@@ -324,8 +344,8 @@ class ACPGateway:
         queue = self._queues[sid]
         try:
             while queue:
-                req_id, text = queue.popleft()
-                await self._run_prompt_turn(req_id, session, text, client)
+                req_id, text, attachments = queue.popleft()
+                await self._run_prompt_turn(req_id, session, text, client, attachments)
         finally:
             self._steer_locks.pop(sid, None)
             self._queues.pop(sid, None)
@@ -337,6 +357,7 @@ class ACPGateway:
         session: ACPSession,
         user_text: str,
         client: httpx.AsyncClient,
+        attachments: list[Attachment] | tuple[Attachment, ...] = (),
     ) -> None:
         task_id: str | None = None
         listener = None
@@ -349,6 +370,13 @@ class ACPGateway:
                 return
             local_prompt = user_text
             user_text = prompt_for_agent(local_prompt, session, native)
+            if attachments:
+                attached = await format_attachments(
+                    list(attachments),
+                    lambda name, mime, data: self._upload_attachment(client, sid, name, mime, data),
+                )
+                if attached:
+                    user_text = f"{user_text}\n\n{attached}" if user_text else attached
             lines = user_text.splitlines()
             if session.group_key and len(lines) > 1 and lines[1].strip():
                 clean_title = f"{lines[0]} {lines[1]}"[:80]
@@ -486,9 +514,9 @@ class ACPGateway:
                     "agentCapabilities": {
                         "loadSession": True,
                         "promptCapabilities": {
-                            "image": False,
+                            "image": True,
                             "audio": False,
-                            "embeddedContext": False,
+                            "embeddedContext": True,
                         },
                         "sessionCapabilities": {
                             "close": {},
@@ -578,7 +606,7 @@ class ACPGateway:
                     self._cancel_requested.add(session_id)
                     inflight.cancel()
                 elif self._queues[session_id]:
-                    cancelled_id, _ = self._queues[session_id].popleft()
+                    cancelled_id, _, _ = self._queues[session_id].popleft()
                     await self._reply(cancelled_id, {"stopReason": "cancelled"})
             elif (session := await self.store.get_async(session_id)) and session.active_task_id:
                 await self._cancel_relay_task(client, session.active_task_id)
@@ -604,7 +632,8 @@ class ACPGateway:
                 return
 
             user_text = message_text(params.get("prompt"))
-            if not user_text:
+            attachments = extract_attachments(params.get("prompt"))
+            if not user_text and not attachments:
                 await self._reply(req_id, {"stopReason": "end_turn"})
                 return
 
@@ -615,8 +644,8 @@ class ACPGateway:
                 await self._steer(client, session, req_id, user_text[6:].strip())
                 return
 
-            parts = user_text.split(maxsplit=1)
-            if session.target_agent == "gemini" and parts[0] == "/new":
+            parts = user_text.split(maxsplit=1) if user_text else []
+            if session.target_agent == "gemini" and parts and parts[0] == "/new":
                 if session_id in self._inflight_prompts:
                     await self._emit_text_chunk(
                         session_id,
@@ -627,16 +656,16 @@ class ACPGateway:
                 session.thread_generation += 1
                 session.history.clear()
                 await self.store.save_async(session_id)
-                if len(parts) == 1 or not parts[1].strip():
+                if (len(parts) == 1 or not parts[1].strip()) and not attachments:
                     await self._emit_text_chunk(
                         session_id, "✨ Started a new Gemini conversation."
                     )
                     await self._reply(req_id, {"stopReason": "end_turn"})
                     return
-                user_text = parts[1].strip()
+                user_text = parts[1].strip() if len(parts) > 1 else ""
 
             queue = self._queues.setdefault(session_id, deque())
-            queue.append((req_id, user_text))
+            queue.append((req_id, user_text, attachments))
             if session_id not in self._inflight_prompts:
                 self._inflight_prompts[session_id] = asyncio.create_task(
                     self._drain(session, client)
