@@ -10,8 +10,9 @@ import socket
 import httpx
 import pytest
 
-from agentRelay.auth import AuthenticatedPrincipal
+from agentRelay.auth import AuthenticatedPrincipal, resolve_base_url
 from agentRelay.bridges.base import BaseAgentBridge
+from agentRelay.config import Settings
 from agentRelay.core.schemas import DispatchResult, TaskRead
 from agentRelay.mcp_server.events import validate_webhook_url
 
@@ -268,3 +269,217 @@ async def test_unknown_oauth_client_must_choose_an_agent(client, app_instance) -
     })
     principal = app_instance.state.auth_manager.authenticate_bearer(token.json()["access_token"])
     assert principal.agent_id == "muse" and not principal.is_admin
+
+
+async def test_forwarded_headers_rejected_by_default_across_endpoints(
+    client: httpx.AsyncClient,
+) -> None:
+    # OAuth authorization server metadata must not reflect untrusted host or fake scheme.
+    as_meta = await client.get(
+        "/.well-known/oauth-authorization-server",
+        headers={
+            "X-Forwarded-Host": "untrusted.example.invalid",
+            "X-Forwarded-Proto": "fakeproto",
+        },
+    )
+    assert as_meta.status_code == 200
+    as_json = as_meta.json()
+    assert as_json["issuer"] == "http://testserver"
+    assert as_json["authorization_endpoint"] == "http://testserver/oauth/authorize"
+    assert "untrusted.example.invalid" not in str(as_json)
+    assert "fakeproto://" not in str(as_json)
+
+    # OAuth protected resource metadata must also fall back to hub_base_url.
+    pr_meta = await client.get(
+        "/.well-known/oauth-protected-resource",
+        headers={
+            "X-Forwarded-Host": "untrusted.example.invalid",
+            "X-Forwarded-Proto": "fakeproto",
+        },
+    )
+    assert pr_meta.status_code == 200
+    pr_json = pr_meta.json()
+    assert pr_json["resource"] == "http://testserver/mcp"
+    assert pr_json["authorization_servers"] == ["http://testserver"]
+
+    # Unauthenticated POST /mcp must not allow quote breakout in WWW-Authenticate.
+    mcp_resp = await client.post(
+        "/mcp",
+        headers={
+            "X-Forwarded-Host": 'untrusted.example.invalid" realm="injected',
+            "X-Forwarded-Proto": "https",
+        },
+        json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+    )
+    assert mcp_resp.status_code == 401
+    www_auth = mcp_resp.headers["www-authenticate"]
+    assert www_auth == 'Bearer resource_metadata="http://testserver/.well-known/oauth-protected-resource"'
+    assert 'realm="injected' not in www_auth
+
+    # Authenticated GET /ui must not render untrusted host or fake scheme in setup guides.
+    ui_resp = await client.get(
+        "/ui",
+        auth=("test-ui-user", "test-admin-password"),
+        headers={
+            "X-Forwarded-Host": "untrusted.example.invalid",
+            "X-Forwarded-Proto": "fakeproto",
+        },
+    )
+    assert ui_resp.status_code == 200
+    assert "fakeproto://untrusted.example.invalid/mcp" not in ui_resp.text
+    assert "http://testserver/mcp" in ui_resp.text
+
+
+async def test_trusted_proxy_and_allowlist_enforcement(app_instance) -> None:
+    app_instance.state.settings.trusted_proxies = "10.0.0.0/24"
+    app_instance.state.settings.allowed_hosts = "public.example.com"
+
+    def client_from(ip: str) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app_instance, client=(ip, 12345)),
+            base_url="http://testserver",
+        )
+
+    headers = {"X-Forwarded-Host": "public.example.com", "X-Forwarded-Proto": "https"}
+
+    # Untrusted peer cannot spoof forwarded headers even for an allowlisted host.
+    async with client_from("203.0.113.10") as untrusted:
+        meta = await untrusted.get("/.well-known/oauth-authorization-server", headers=headers)
+        assert meta.json()["issuer"] == "http://testserver"
+        mcp = await untrusted.post("/mcp", headers=headers, json={})
+        assert mcp.status_code == 401
+        assert (
+            mcp.headers["www-authenticate"]
+            == 'Bearer resource_metadata="http://testserver/.well-known/oauth-protected-resource"'
+        )
+        ui = await untrusted.get(
+            "/ui", auth=("test-ui-user", "test-admin-password"), headers=headers
+        )
+        assert "https://public.example.com/mcp" not in ui.text
+        assert "http://testserver/mcp" in ui.text
+
+    # Trusted proxy peer with allowlisted host and valid scheme is honored.
+    async with client_from("10.0.0.42") as trusted:
+        meta = await trusted.get("/.well-known/oauth-authorization-server", headers=headers)
+        assert meta.json()["issuer"] == "https://public.example.com"
+        mcp = await trusted.post("/mcp", headers=headers, json={})
+        assert mcp.status_code == 401
+        assert (
+            mcp.headers["www-authenticate"]
+            == 'Bearer resource_metadata="https://public.example.com/.well-known/oauth-protected-resource"'
+        )
+        ui = await trusted.get(
+            "/ui", auth=("test-ui-user", "test-admin-password"), headers=headers
+        )
+        assert "https://public.example.com/mcp" in ui.text
+
+        # Even from a trusted proxy, invalid scheme falls back to hub_base_url.
+        bad_proto = await trusted.get(
+            "/.well-known/oauth-authorization-server",
+            headers={"X-Forwarded-Host": "public.example.com", "X-Forwarded-Proto": "javascript"},
+        )
+        assert bad_proto.json()["issuer"] == "http://testserver"
+
+
+def test_resolve_base_url_syntax_and_allowlist_edge_cases() -> None:
+    cfg = Settings(
+        hub_base_url="https://primary.example.com",
+        trusted_proxies="127.0.0.1,::1,10.0.0.0/8,not-an-ip",
+        allowed_hosts="alt.example.com, 192.0.2.5, [2001:db8::1]",
+    )
+    fallback = "https://primary.example.com"
+
+    # Valid hostname, IPv4, IPv6, ports, case normalization, comma-separated values, mapped IPv6
+    assert (
+        resolve_base_url(
+            {
+                b"x-forwarded-host": b"ALT.EXAMPLE.COM:8443, internal",
+                b"x-forwarded-proto": b"HTTPS, http",
+            },
+            "http",
+            fallback,
+            client_host="10.1.2.3",
+            settings=cfg,
+        )
+        == "https://alt.example.com:8443"
+    )
+    assert (
+        resolve_base_url(
+            {b"x-forwarded-host": b"192.0.2.5:8080", b"x-forwarded-proto": b"http"},
+            "http",
+            fallback,
+            client_host="::ffff:127.0.0.1",
+            settings=cfg,
+        )
+        == "http://192.0.2.5:8080"
+    )
+    assert (
+        resolve_base_url(
+            {b"x-forwarded-host": b"[2001:0db8::1]:443", b"x-forwarded-proto": b"https"},
+            "http",
+            fallback,
+            client_host="::1",
+            settings=cfg,
+        )
+        == "https://[2001:db8::1]:443"
+    )
+
+    # Malformed hosts, quote injection, invalid ports, invalid schemes all fall back
+    for bad_host in [
+        b'primary.example.com" realm="injected',
+        b"primary.example.com/evil",
+        b"primary.example.com evil",
+        b"user@primary.example.com",
+        b"primary.example.com\r\nX-Injected: 1",
+        b"primary.example.com:0",
+        b"primary.example.com:080",
+        b"primary.example.com:65536",
+        b"primary.example.com:abc",
+        b"primary.example.com:",
+        b"999.0.0.1",
+        b"[:::1]",
+        b"2001:db8::1",
+        b"",
+    ]:
+        assert (
+            resolve_base_url(
+                {b"x-forwarded-host": bad_host, b"x-forwarded-proto": b"https"},
+                "http",
+                fallback,
+                client_host="127.0.0.1",
+                settings=cfg,
+            )
+            == fallback
+        ), f"Expected fallback for bad host {bad_host!r}"
+
+    for bad_proto in [b"fakeproto", b"javascript", b"ftp", b"https\r\n", b""]:
+        assert (
+            resolve_base_url(
+                {b"x-forwarded-host": b"primary.example.com", b"x-forwarded-proto": bad_proto},
+                "http",
+                fallback,
+                client_host="127.0.0.1",
+                settings=cfg,
+            )
+            == fallback
+        ), f"Expected fallback for bad proto {bad_proto!r}"
+
+    # When settings is None, fail closed to fallback host only and ignore X-Forwarded-*
+    assert (
+        resolve_base_url(
+            {b"x-forwarded-host": b"evil.example.com", b"host": b"primary.example.com"},
+            "https",
+            fallback,
+            client_host="127.0.0.1",
+        )
+        == "https://primary.example.com"
+    )
+    assert (
+        resolve_base_url(
+            {b"host": b"evil.example.com"},
+            "https",
+            fallback,
+            client_host="127.0.0.1",
+        )
+        == fallback
+    )

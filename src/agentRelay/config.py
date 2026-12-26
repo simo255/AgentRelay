@@ -1,13 +1,36 @@
 """Application configuration loaded from environment variables."""
 
+import ipaddress
+import logging
 from functools import lru_cache
 from urllib.parse import urlparse
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+logger = logging.getLogger(__name__)
+
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "testserver"})
 _WEAK_VALUES = frozenset({"admin", "password", "secret", "changeme", "change-me", "123456", "test"})
+
+
+def _normalize_hostname(raw: str) -> str | None:
+    """Extract a normalized lowercase hostname (IPv6 unbracketed) from a host or URL."""
+    entry = raw.strip()
+    if not entry:
+        return None
+    try:
+        return str(ipaddress.ip_address(entry))
+    except ValueError:
+        pass
+    parsed = urlparse(entry if "://" in entry else f"http://{entry}")
+    host = parsed.hostname
+    if not host:
+        return None
+    try:
+        return str(ipaddress.ip_address(host))
+    except ValueError:
+        return host.lower()
 
 
 class Settings(BaseSettings):
@@ -22,6 +45,8 @@ class Settings(BaseSettings):
 
     # Core Hub
     hub_base_url: str = "http://localhost:8000"
+    trusted_proxies: str = "127.0.0.1,::1"
+    allowed_hosts: str = ""
     hub_api_token: str = ""
     hub_oauth_admin_password: str = ""
     ui_auth_enabled: bool = True
@@ -72,6 +97,50 @@ class Settings(BaseSettings):
         """Return True when configured for a local or test host."""
         host = (urlparse(self.hub_base_url).hostname or "").lower()
         return host in _LOCAL_HOSTS
+
+    def trusted_proxy_networks(
+        self,
+    ) -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+        """Return parsed IP networks for peers trusted to supply X-Forwarded-* headers."""
+        networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+        for raw in self.trusted_proxies.split(","):
+            entry = raw.strip()
+            if not entry:
+                continue
+            try:
+                networks.append(ipaddress.ip_network(entry, strict=False))
+            except ValueError:
+                logger.warning("Ignoring invalid trusted_proxies entry: %r", entry)
+        return tuple(networks)
+
+    def is_trusted_proxy(self, client_host: str | None) -> bool:
+        """Return True when client_host belongs to a configured trusted proxy network."""
+        if not client_host:
+            return False
+        try:
+            addr = ipaddress.ip_address(client_host.strip())
+        except ValueError:
+            return False
+        candidates = [addr]
+        if addr.version == 6 and addr.ipv4_mapped is not None:
+            candidates.append(addr.ipv4_mapped)
+        for net in self.trusted_proxy_networks():
+            for candidate in candidates:
+                if candidate.version == net.version and candidate in net:
+                    return True
+        return False
+
+    def allowed_hostnames(self) -> frozenset[str]:
+        """Return normalized allowed public hostnames, always including hub_base_url's host."""
+        hosts: set[str] = set()
+        base_host = _normalize_hostname(self.hub_base_url)
+        if base_host:
+            hosts.add(base_host)
+        for raw in self.allowed_hosts.split(","):
+            normalized = _normalize_hostname(raw)
+            if normalized:
+                hosts.add(normalized)
+        return frozenset(hosts)
 
     def validate_secrets(self) -> None:
         """Refuse placeholder values everywhere and weak/empty secrets on non-local hosts."""

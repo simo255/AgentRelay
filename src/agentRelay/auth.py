@@ -8,6 +8,7 @@ import html
 import ipaddress
 import json
 import logging
+import re
 import secrets
 import time
 from collections import defaultdict, deque
@@ -15,7 +16,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, status
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
@@ -335,18 +336,118 @@ class AuthManager:
         return access
 
 
-def resolve_base_url(
-    headers: dict[bytes, bytes], scheme: str, fallback: str
-) -> str:
-    host = headers.get(b"x-forwarded-host") or headers.get(b"host")
+_ALLOWED_SCHEMES = frozenset({"http", "https"})
+_IPV6_HOST_RE = re.compile(r"\[([0-9A-Fa-f:.]+)\](?::([1-9][0-9]{0,4}))?")
+_IPV4_HOST_RE = re.compile(r"([0-9]{1,3}(?:\.[0-9]{1,3}){3})(?::([1-9][0-9]{0,4}))?")
+_HOSTNAME_RE = re.compile(
+    r"([A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)"
+    r"(?::([1-9][0-9]{0,4}))?"
+)
+
+
+def _valid_port(port_str: str | None) -> bool:
+    if port_str is None:
+        return True
+    port = int(port_str)
+    return 1 <= port <= 65535
+
+
+def _parse_valid_host(raw: str) -> tuple[str, str] | None:
+    """Validate RFC 3986 host[:port] syntax; return (hostname, canonical_host_port)."""
+    if not raw or len(raw) > 260:
+        return None
+
+    m = _IPV6_HOST_RE.fullmatch(raw)
+    if m:
+        ip_str, port_str = m.groups()
+        if not _valid_port(port_str):
+            return None
+        try:
+            normalized = str(ipaddress.IPv6Address(ip_str))
+        except ValueError:
+            return None
+        host_port = f"[{normalized}]:{port_str}" if port_str else f"[{normalized}]"
+        return normalized, host_port
+
+    m = _IPV4_HOST_RE.fullmatch(raw)
+    if m:
+        ip_str, port_str = m.groups()
+        if not _valid_port(port_str):
+            return None
+        try:
+            normalized = str(ipaddress.IPv4Address(ip_str))
+        except ValueError:
+            return None
+        host_port = f"{normalized}:{port_str}" if port_str else normalized
+        return normalized, host_port
+
+    m = _HOSTNAME_RE.fullmatch(raw)
+    if m:
+        hostname, port_str = m.groups()
+        if len(hostname) > 253 or not _valid_port(port_str):
+            return None
+        if all(label.isdigit() for label in hostname.split(".")):
+            return None
+        normalized = hostname.lower()
+        host_port = f"{normalized}:{port_str}" if port_str else normalized
+        return normalized, host_port
+
+    return None
+
+
+def _fallback_allowed_hosts(fallback: str) -> frozenset[str]:
+    host = urlparse(fallback).hostname
     if not host:
-        return fallback
-    host_str = host.decode("latin-1").split(",")[0].strip()
-    if not host_str:
-        return fallback
-    proto_bytes = headers.get(b"x-forwarded-proto")
-    proto = proto_bytes.decode("latin-1").split(",")[0].strip() if proto_bytes else scheme
-    return f"{proto}://{host_str}".rstrip("/")
+        return frozenset()
+    try:
+        return frozenset({str(ipaddress.ip_address(host))})
+    except ValueError:
+        return frozenset({host.lower()})
+
+
+def resolve_base_url(
+    headers: dict[bytes, bytes],
+    scheme: str,
+    fallback: str,
+    *,
+    client_host: str | None = None,
+    settings: Settings | None = None,
+) -> str:
+    canonical_fallback = fallback.rstrip("/")
+    norm_headers = {k.lower(): v for k, v in headers.items()}
+    trusted = settings.is_trusted_proxy(client_host) if settings is not None else False
+
+    if trusted:
+        raw_host = norm_headers.get(b"x-forwarded-host") or norm_headers.get(b"host")
+        raw_proto = norm_headers.get(b"x-forwarded-proto")
+        proto = (
+            raw_proto.decode("latin-1").split(",")[0].strip().lower()
+            if raw_proto is not None
+            else scheme.strip().lower()
+        )
+    else:
+        raw_host = norm_headers.get(b"host")
+        proto = scheme.strip().lower()
+
+    if proto not in _ALLOWED_SCHEMES or not raw_host:
+        return canonical_fallback
+
+    host_str = raw_host.decode("latin-1").split(",")[0].strip()
+    parsed = _parse_valid_host(host_str)
+    if parsed is None:
+        return canonical_fallback
+
+    hostname, host_port = parsed
+    allowed = (
+        settings.allowed_hostnames()
+        if settings is not None
+        else _fallback_allowed_hosts(canonical_fallback)
+    )
+    if hostname not in allowed:
+        return canonical_fallback
+
+    return f"{proto}://{host_port}".rstrip("/")
 
 
 class MCPAuthMiddleware:
@@ -369,8 +470,13 @@ class MCPAuthMiddleware:
 
         principal = self.auth_manager.authenticate_bearer(token)
         if principal is None:
+            client = scope.get("client")
             base = resolve_base_url(
-                headers, scope.get("scheme", "http"), self.auth_manager.base_url
+                headers,
+                scope.get("scheme", "http"),
+                self.auth_manager.base_url,
+                client_host=client[0] if client else None,
+                settings=self.auth_manager.settings,
             )
             metadata_url = f"{base}/.well-known/oauth-protected-resource"
             response = JSONResponse(
@@ -400,7 +506,11 @@ def create_oauth_router(auth_manager: AuthManager) -> APIRouter:
             for k, v in request.headers.items()
         }
         return resolve_base_url(
-            raw_headers, request.url.scheme, auth_manager.base_url
+            raw_headers,
+            request.url.scheme,
+            auth_manager.base_url,
+            client_host=request.client.host if request.client else None,
+            settings=auth_manager.settings,
         )
 
     @router.get("/.well-known/oauth-protected-resource")
