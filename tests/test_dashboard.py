@@ -156,7 +156,9 @@ async def test_muse_watch_status(panel, client, app_instance):
     assert "Muse is not watching" not in await panel()
 
 
-async def test_setup_shows_the_address_in_use(client):
+async def test_setup_shows_the_address_in_use(client, app_instance):
+    app_instance.state.settings.trusted_proxies = "127.0.0.1"
+    app_instance.state.settings.allowed_hosts = "other.example.com"
     response = await client.get(
         "/ui",
         auth=("test-ui-user", "test-admin-password"),

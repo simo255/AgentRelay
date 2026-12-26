@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -202,7 +203,11 @@ class MCPEventManager:
 
     def _get_subscription_client(self) -> httpx.AsyncClient:
         if self._subscription_client is None or self._subscription_client.is_closed:
-            self._subscription_client = httpx.AsyncClient(timeout=10.0, follow_redirects=False, trust_env=False, limits=httpx.Limits(max_keepalive_connections=0))
+            self._subscription_client = httpx.AsyncClient(
+                timeout=10.0, follow_redirects=False, trust_env=False,
+                # Different TLS hostnames may share one pinned IP.
+                limits=httpx.Limits(max_keepalive_connections=0),
+            )
             self._owns_subscription_client = True
         return self._subscription_client
 

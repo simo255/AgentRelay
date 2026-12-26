@@ -33,7 +33,11 @@ async def dashboard_page(request: Request) -> HTMLResponse:
     ctx["bot_guide"] = BOT_GUIDE
     # Show the address used to open the dashboard: a server can have several names.
     ctx["guides"] = guides(resolve_base_url(
-        dict(request.headers.raw), request.url.scheme, state.auth_manager.base_url
+        dict(request.headers.raw),
+        request.url.scheme,
+        state.auth_manager.base_url,
+        client_host=request.client.host if request.client else None,
+        settings=state.settings,
     ))
     return templates.TemplateResponse(request, "dashboard.html", ctx)
 
