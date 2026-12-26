@@ -17,7 +17,6 @@ from agentRelay.ui.monitor import (
     login_issue,
     quota_issue,
     subscription_issue,
-    task_events,
     utc,
 )
 from agentRelay.ui.problems import PROBLEMS
@@ -63,7 +62,12 @@ class AlertMonitor:
 
     async def check(self) -> None:
         """Send every new problem in one message. A failed send is tried again at the next check."""
-        alerts = [a for a in await self._current() if await self._due(a)]
+        candidates = await self._current()
+        if not candidates:
+            return
+        last_sent = await self.state.repository.last_alerts([a.key for a in candidates])
+        now = datetime.now(UTC)
+        alerts = [a for a in candidates if self._is_due(a, last_sent.get(a.key), now)]
         if alerts:
             await self._send(alerts)
 
@@ -91,13 +95,17 @@ class AlertMonitor:
                 payload_json={"key": alert.key, "problem": alert.problem, "task_id": alert.task_id},
             )
 
-    async def _due(self, alert: Alert) -> bool:
-        sent = await self.state.repository.last_alert(alert.key)
+    @staticmethod
+    def _is_due(alert: Alert, sent: datetime | None, now: datetime) -> bool:
         if sent is None:
             return True
         return alert.repeat_sec is not None and (
-            datetime.now(UTC) - utc(sent)
+            now - utc(sent)
         ) >= timedelta(seconds=alert.repeat_sec)
+
+    async def _due(self, alert: Alert) -> bool:
+        sent = await self.state.repository.last_alert(alert.key)
+        return self._is_due(alert, sent, datetime.now(UTC))
 
     async def _current(self) -> list[Alert]:
         found = []
@@ -134,14 +142,23 @@ class AlertMonitor:
 
         now = datetime.now(UTC)
         steps = await delivery_steps(self.state)
-        for task in await self.state.repository.list_tasks(status="pending", limit=100):
-            age = now - utc(task.created_at)
-            limit = AGENTS[task.to_agent].alert_after_sec
-            if not timedelta(seconds=limit) <= age <= MAX_TASK_AGE:
-                continue
-            events = task_events(task.id, await self.state.repository.events_for_window(task))
-            problem = exchange(task, events, now, steps.get(task.id))["problem"]
-            if problem:
-                subject = f"{names.get(task.to_agent, task.to_agent)}, message “{task.title[:80]}”"
-                found.append(Alert(f"task:{task.id}", problem, subject, task.id))
+        aged_tasks = [
+            task
+            for task in await self.state.repository.list_tasks(status="pending", limit=100)
+            if timedelta(seconds=AGENTS[task.to_agent].alert_after_sec)
+            <= now - utc(task.created_at)
+            <= MAX_TASK_AGE
+        ]
+        if aged_tasks:
+            events_by_task = await self.state.repository.events_for_tasks(
+                aged_tasks,
+                event_types=("agent_woken", "mcp_listed", "task_progress"),
+            )
+            for task in aged_tasks:
+                events = events_by_task.get(task.id, [])
+                problem = exchange(task, events, now, steps.get(task.id))["problem"]
+                if problem:
+                    name = names.get(task.to_agent, task.to_agent)
+                    subject = f"{name}, message “{task.title[:80]}”"
+                    found.append(Alert(f"task:{task.id}", problem, subject, task.id))
         return found

@@ -2,12 +2,13 @@
 
 import json
 import time
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import httpx
 import pytest
-from sqlalchemy import update
+from sqlalchemy import event, update
 
 from agentRelay import alerts
 from agentRelay.alerts import AlertMonitor
@@ -158,3 +159,204 @@ async def test_muse_approval_and_quota(app_instance, hook):
     await monitor.check()
     assert len(hook.sent) == 3
     assert "close to its quota limit" in hook.sent[2]["message"]
+
+
+@contextmanager
+def _count_queries(engine):
+    queries: list[str] = []
+
+    def before_cursor_execute(_conn, _cursor, statement, _params, _ctx, _executemany):
+        queries.append(statement)
+
+    event.listen(engine.sync_engine, "before_cursor_execute", before_cursor_execute)
+    try:
+        yield queries
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", before_cursor_execute)
+
+
+async def test_batch_queries_for_twenty_aged_pending_tasks(app_instance, hook):
+    state = app_instance.state
+    monitor = AlertMonitor(state)
+    for i in range(20):
+        await _message(state, "dots", 700 + i * 10, f"Pending #{i}")
+
+    with _count_queries(state.engine) as current_queries:
+        found = await monitor._current()
+    assert len(found) == 20
+    assert len(current_queries) == 4
+
+    # Fail delivery so _send does not log alert_sent rows; verify 5 queries before sending.
+    hook.status = 500
+    with _count_queries(state.engine) as check_queries:
+        await monitor.check()
+    assert len(check_queries) == 5
+    assert hook.sent == []
+
+    hook.status = 202
+    await monitor.check()
+    assert len(hook.sent) == 1
+    for i in range(20):
+        assert f"Pending #{i}" in hook.sent[0]["message"]
+
+    # Subsequent check runs 5 queries and suppresses all already-sent alerts.
+    with _count_queries(state.engine) as repeat_queries:
+        await monitor.check()
+    assert len(repeat_queries) == 5
+    assert len(hook.sent) == 1
+
+
+async def test_empty_aged_tasks_skip_event_and_last_alert_queries(app_instance, hook):
+    state = app_instance.state
+    monitor = AlertMonitor(state)
+    await _message(state, "dots", 60, "Too fresh")
+    await _message(state, "dots", 2 * DAY, "Too old")
+
+    with _count_queries(state.engine) as current_queries:
+        found = await monitor._current()
+    assert found == []
+    assert len(current_queries) == 3
+
+    with _count_queries(state.engine) as check_queries:
+        await monitor.check()
+    assert len(check_queries) == 3
+    assert hook.sent == []
+
+
+async def test_events_for_tasks_mixed_windows_and_mcp_listed_ids(app_instance, hook):
+    state = app_instance.state
+    monitor = AlertMonitor(state)
+    older_id = await _message(state, "dots", 1000, "Older task")
+    newer_id = await _message(state, "dots", 700, "Newer task")
+
+    now = datetime.now(UTC)
+    async with state.session_factory() as session:
+        session.add(
+            EventLog(
+                event_type="mcp_listed",
+                source_agent="dots",
+                target_agent="hub",
+                payload_json={"ids": [older_id, newer_id]},
+                created_at=now - timedelta(seconds=800),
+            )
+        )
+        await session.commit()
+
+    older_task = await state.repository.get_task(older_id)
+    newer_task = await state.repository.get_task(newer_id)
+    grouped = await state.repository.events_for_tasks(
+        [older_task, newer_task],
+        event_types=("agent_woken", "mcp_listed", "task_progress"),
+    )
+    assert len(grouped[older_id]) == 1
+    assert grouped[newer_id] == []
+
+    found = {a.task_id: a.problem for a in await monitor._current()}
+    assert found[older_id] == "no_reply"
+    assert found[newer_id] == "not_read"
+
+    async with state.session_factory() as session:
+        session.add_all(
+            [
+                EventLog(
+                    event_type="mcp_listed",
+                    source_agent="dots",
+                    target_agent="hub",
+                    payload_json={"ids": [newer_id]},
+                    created_at=now - timedelta(seconds=500),
+                ),
+                EventLog(
+                    event_type="task_progress",
+                    source_agent="dots",
+                    target_agent="hub",
+                    payload_json={"task_id": older_id, "note": "still working"},
+                    created_at=now - timedelta(seconds=30),
+                ),
+            ]
+        )
+        await session.commit()
+
+    found = {a.task_id: a.problem for a in await monitor._current()}
+    assert older_id not in found
+    assert found[newer_id] == "no_reply"
+
+
+async def test_events_for_tasks_ignores_high_unrelated_event_volume(app_instance, hook):
+    state = app_instance.state
+    monitor = AlertMonitor(state)
+    task_id = await _message(state, "dots", 700, "Busy log task")
+
+    now = datetime.now(UTC)
+    async with state.session_factory() as session:
+        session.add_all(
+            [
+                EventLog(
+                    event_type="unrelated_noise",
+                    source_agent="hub",
+                    target_agent=None,
+                    payload_json={"seq": i},
+                    created_at=now - timedelta(seconds=600),
+                )
+                for i in range(2100)
+            ]
+        )
+        session.add(
+            EventLog(
+                event_type="task_progress",
+                source_agent="dots",
+                target_agent="hub",
+                payload_json={"task_id": task_id, "note": "active"},
+                created_at=now - timedelta(seconds=30),
+            )
+        )
+        await session.commit()
+
+    assert await monitor._current() == []
+
+
+async def test_batch_last_alerts_repeat_intervals_and_deduplication(
+    app_instance, hook, monkeypatch
+):
+    state = app_instance.state
+    monitor = AlertMonitor(state)
+    task_id = await _message(state, "dots", 700, "Stuck task")
+    await state.repository.touch_agent("dots")
+    monkeypatch.setattr(alerts, "SUBSCRIPTION_GRACE_SEC", 0)
+    state.bridges["muse"].out_of_credits = True
+
+    await monitor.check()
+    assert len(hook.sent) == 1
+    first_msg = hook.sent[0]["message"]
+    assert "Stuck task" in first_msg
+    assert "Dots is not subscribed" in first_msg
+    assert "used all of its quota" in first_msg
+
+    # Duplicate keys are deduplicated in one SQL query.
+    with _count_queries(state.engine) as dedup_queries:
+        seen = await state.repository.last_alerts(
+            ["dots:no_subscription", "dots:no_subscription", f"task:{task_id}", "missing:key"]
+        )
+    assert len(dedup_queries) == 1
+    assert set(seen) == {"dots:no_subscription", f"task:{task_id}"}
+
+    # Age subscription alert and one-shot task alert past REMIND_SEC; keep muse quota recent.
+    old_ts = datetime.now(UTC) - timedelta(days=1, minutes=1)
+    async with state.session_factory() as session:
+        await session.execute(
+            update(EventLog)
+            .where(
+                EventLog.event_type == "alert_sent",
+                EventLog.payload_json["key"].as_string().in_(
+                    ["dots:no_subscription", f"task:{task_id}"]
+                ),
+            )
+            .values(created_at=old_ts)
+        )
+        await session.commit()
+
+    await monitor.check()
+    assert len(hook.sent) == 2
+    second_msg = hook.sent[1]["message"]
+    assert "Dots is not subscribed" in second_msg
+    assert "Stuck task" not in second_msg
+    assert "used all of its quota" not in second_msg
