@@ -117,12 +117,51 @@ class MCPEventManager:
         self,
         event_webhook_url: str = "",
         subscriptions_path: str = "",
+        max_concurrency: int = 8,
+        webhook_client: httpx.AsyncClient | None = None,
+        subscription_client: httpx.AsyncClient | None = None,
     ) -> None:
         self.event_webhook_url = event_webhook_url
         self._subscriptions_path = Path(subscriptions_path) if subscriptions_path else None
         self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
         self.subscriptions: dict[str, MCPEventSubscription] = {}
+        self._max_concurrency = max(1, max_concurrency)
+        self._delivery_semaphore = asyncio.Semaphore(self._max_concurrency)
+        self._webhook_client: httpx.AsyncClient | None = webhook_client
+        self._owns_webhook_client = webhook_client is None
+        self._subscription_client: httpx.AsyncClient | None = subscription_client
+        self._owns_subscription_client = subscription_client is None
         self._load_subscriptions()
+
+    def _get_webhook_client(self) -> httpx.AsyncClient:
+        if self._webhook_client is None or self._webhook_client.is_closed:
+            self._webhook_client = httpx.AsyncClient(timeout=10.0)
+            self._owns_webhook_client = True
+        return self._webhook_client
+
+    def _get_subscription_client(self) -> httpx.AsyncClient:
+        if self._subscription_client is None or self._subscription_client.is_closed:
+            self._subscription_client = httpx.AsyncClient(timeout=10.0, follow_redirects=False)
+            self._owns_subscription_client = True
+        return self._subscription_client
+
+    async def close(self) -> None:
+        if (
+            self._webhook_client is not None
+            and self._owns_webhook_client
+            and not self._webhook_client.is_closed
+        ):
+            await self._webhook_client.aclose()
+        if self._owns_webhook_client:
+            self._webhook_client = None
+        if (
+            self._subscription_client is not None
+            and self._owns_subscription_client
+            and not self._subscription_client.is_closed
+        ):
+            await self._subscription_client.aclose()
+        if self._owns_subscription_client:
+            self._subscription_client = None
 
     def _load_subscriptions(self) -> None:
         if not self._subscriptions_path or not self._subscriptions_path.exists():
@@ -245,19 +284,19 @@ class MCPEventManager:
             "X-MCP-Subscription-Id": subscription_id,
         }
 
-        async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
-            resp = await client.post(url, content=verify_body, headers=headers)
-            if resp.status_code >= 400:
-                raise ValueError(
-                    f"Callback verification failed with HTTP {resp.status_code}"
-                )
-            try:
-                resp_json = resp.json()
-            except Exception:
-                resp_json = {}
-            if isinstance(resp_json, dict) and "challenge" in resp_json:
-                if not secrets.compare_digest(str(resp_json["challenge"]), challenge):
-                    raise ValueError("Callback verification challenge mismatch")
+        client = self._get_subscription_client()
+        resp = await client.post(url, content=verify_body, headers=headers)
+        if resp.status_code >= 400:
+            raise ValueError(
+                f"Callback verification failed with HTTP {resp.status_code}"
+            )
+        try:
+            resp_json = resp.json()
+        except Exception:
+            resp_json = {}
+        if isinstance(resp_json, dict) and "challenge" in resp_json:
+            if not secrets.compare_digest(str(resp_json["challenge"]), challenge):
+                raise ValueError("Callback verification challenge mismatch")
 
         refresh_before = (
             (datetime.now(UTC) + timedelta(days=30))
@@ -330,20 +369,27 @@ class MCPEventManager:
             queue.put_nowait(payload)
             delivered = True
 
+        deliveries = []
+
         if self.event_webhook_url:
-            try:
-                async with httpx.AsyncClient(timeout=10.0) as client:
-                    resp = await client.post(self.event_webhook_url, json=payload)
-                    if resp.is_success:
-                        delivered = True
-                    else:
+            webhook_client = self._get_webhook_client()
+
+            async def _deliver_static() -> tuple[bool, str | None]:
+                async with self._delivery_semaphore:
+                    try:
+                        resp = await webhook_client.post(self.event_webhook_url, json=payload)
+                        if resp.is_success:
+                            return True, None
                         logger.warning(
                             "MCP Event webhook returned %s: %s",
                             resp.status_code,
                             resp.text,
                         )
-            except httpx.HTTPError as exc:
-                logger.warning("Failed to push MCP Event to webhook: %s", exc)
+                    except httpx.HTTPError as exc:
+                        logger.warning("Failed to push MCP Event to webhook: %s", exc)
+                    return False, None
+
+            deliveries.append(_deliver_static())
 
         matching = [
             sub
@@ -383,9 +429,12 @@ class MCPEventManager:
                     "cursor": None,
                 }
             )
-            pruned = False
-            async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
-                for sub in matching:
+            sub_client = self._get_subscription_client()
+
+            async def _deliver_subscription(
+                sub: MCPEventSubscription,
+            ) -> tuple[bool, str | None]:
+                async with self._delivery_semaphore:
                     ts = str(int(time.time()))
                     sig = sign_standard_webhook(sub.secret, event_id, ts, event_body)
                     headers = {
@@ -396,32 +445,43 @@ class MCPEventManager:
                         "X-MCP-Subscription-Id": sub.subscription_id,
                     }
                     try:
-                        resp = await client.post(
+                        resp = await sub_client.post(
                             sub.url, content=event_body, headers=headers
                         )
                         if resp.is_success:
-                            delivered = True
-                        elif resp.status_code in {404, 410}:
+                            return True, None
+                        if resp.status_code in {404, 410}:
                             logger.warning(
                                 "Pruning stale MCP subscription %s (HTTP %s)",
                                 sub.subscription_id,
                                 resp.status_code,
                             )
-                            self.subscriptions.pop(sub.subscription_id, None)
-                            pruned = True
-                        else:
-                            logger.warning(
-                                "MCP subscription %s returned %s: %s",
-                                sub.subscription_id,
-                                resp.status_code,
-                                resp.text,
-                            )
+                            return False, sub.subscription_id
+                        logger.warning(
+                            "MCP subscription %s returned %s: %s",
+                            sub.subscription_id,
+                            resp.status_code,
+                            resp.text,
+                        )
                     except httpx.HTTPError as exc:
                         logger.warning(
                             "Failed to deliver MCP event to %s: %s",
                             sub.subscription_id,
                             exc,
                         )
+                    return False, None
+
+            for sub in matching:
+                deliveries.append(_deliver_subscription(sub))
+
+        if deliveries:
+            results = await asyncio.gather(*deliveries)
+            pruned = False
+            for was_delivered, stale_id in results:
+                if was_delivered:
+                    delivered = True
+                if stale_id is not None and self.subscriptions.pop(stale_id, None) is not None:
+                    pruned = True
             if pruned:
                 self._save_subscriptions()
 

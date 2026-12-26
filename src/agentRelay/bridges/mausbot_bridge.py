@@ -40,11 +40,26 @@ class MausBotBridge(BaseAgentBridge):
         webhook_secret: str = "",
         mcp_url: str = "",
         timeout_sec: float = 15.0,
+        client: httpx.AsyncClient | None = None,
     ) -> None:
         self.webhook_url = webhook_url
         self.webhook_secret = webhook_secret
         self.mcp_url = mcp_url
         self.timeout_sec = timeout_sec
+        self._client: httpx.AsyncClient | None = client
+        self._owns_client = client is None
+
+    def _get_client(self) -> httpx.AsyncClient:
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(timeout=self.timeout_sec)
+            self._owns_client = True
+        return self._client
+
+    async def close(self) -> None:
+        if self._client is not None and self._owns_client and not self._client.is_closed:
+            await self._client.aclose()
+        if self._owns_client:
+            self._client = None
 
     @property
     def retry_wake(self) -> bool:
@@ -60,11 +75,11 @@ class MausBotBridge(BaseAgentBridge):
     async def _post_webhook(self, payload: dict[str, Any]) -> bool:
         if not self.webhook_url:
             return False
-        async with httpx.AsyncClient(timeout=self.timeout_sec) as client:
-            resp = await client.post(
-                self.webhook_url, json=payload, headers=self._build_headers()
-            )
-            resp.raise_for_status()
+        client = self._get_client()
+        resp = await client.post(
+            self.webhook_url, json=payload, headers=self._build_headers()
+        )
+        resp.raise_for_status()
         return True
 
     async def _call_mausbot_mcp(self, task: TaskRead) -> bool:
@@ -84,11 +99,11 @@ class MausBotBridge(BaseAgentBridge):
                 },
             },
         }
-        async with httpx.AsyncClient(timeout=self.timeout_sec) as client:
-            resp = await client.post(
-                self.mcp_url, json=rpc_payload, headers=self._build_headers()
-            )
-            resp.raise_for_status()
+        client = self._get_client()
+        resp = await client.post(
+            self.mcp_url, json=rpc_payload, headers=self._build_headers()
+        )
+        resp.raise_for_status()
         return True
 
     async def wake(self, task: TaskRead) -> DispatchResult:

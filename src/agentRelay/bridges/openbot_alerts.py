@@ -18,10 +18,30 @@ logger = logging.getLogger(__name__)
 class OpenBotAlerts(BaseAgentBridge):
     agent_id = "mausbot"
 
-    def __init__(self, url: str, secret: str, timeout_sec: float = 15.0) -> None:
+    def __init__(
+        self,
+        url: str,
+        secret: str,
+        timeout_sec: float = 15.0,
+        client: httpx.AsyncClient | None = None,
+    ) -> None:
         self.url = url
         self.secret = secret
         self.timeout_sec = timeout_sec
+        self._client: httpx.AsyncClient | None = client
+        self._owns_client = client is None
+
+    def _get_client(self) -> httpx.AsyncClient:
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(timeout=self.timeout_sec)
+            self._owns_client = True
+        return self._client
+
+    async def close(self) -> None:
+        if self._client is not None and self._owns_client and not self._client.is_closed:
+            await self._client.aclose()
+        if self._owns_client:
+            self._client = None
 
     @property
     def configured(self) -> bool:
@@ -42,9 +62,9 @@ class OpenBotAlerts(BaseAgentBridge):
             "webhook-timestamp": now,
             "webhook-signature": sign_standard_webhook(self.secret, delivery, now, body),
         }
-        async with httpx.AsyncClient(timeout=self.timeout_sec) as client:
-            response = await client.post(self.url, content=body.encode(), headers=headers)
-            response.raise_for_status()
+        client = self._get_client()
+        response = await client.post(self.url, content=body.encode(), headers=headers)
+        response.raise_for_status()
         return True
 
     async def wake(self, task: TaskRead) -> DispatchResult:
