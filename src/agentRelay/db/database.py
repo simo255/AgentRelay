@@ -53,6 +53,31 @@ def create_engine_and_sessionmaker(
     return engine, session_factory
 
 
+_COMPOSITE_INDEX_DDL: tuple[str, ...] = (
+    "CREATE INDEX IF NOT EXISTS ix_tasks_created_at ON tasks (created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_tasks_to_agent_created_at ON tasks (to_agent, created_at)",
+    "CREATE INDEX IF NOT EXISTS ix_tasks_from_agent_created_at ON tasks (from_agent, created_at)",
+    (
+        "CREATE INDEX IF NOT EXISTS ix_tasks_to_from_notify_created "
+        "ON tasks (to_agent, from_agent, notify_origin, created_at)"
+    ),
+    "CREATE INDEX IF NOT EXISTS ix_tasks_to_agent_status ON tasks (to_agent, status)",
+    "CREATE INDEX IF NOT EXISTS ix_tasks_status_updated_at ON tasks (status, updated_at)",
+    "CREATE INDEX IF NOT EXISTS ix_event_logs_created_at_id ON event_logs (created_at, id)",
+)
+
+_SQLITE_EXPRESSION_INDEX_DDL: tuple[str, ...] = (
+    (
+        "CREATE INDEX IF NOT EXISTS ix_event_logs_type_task_id_id "
+        "ON event_logs (event_type, json_extract(payload_json, '$.task_id'), id)"
+    ),
+    (
+        "CREATE INDEX IF NOT EXISTS ix_event_logs_type_key_created_at "
+        "ON event_logs (event_type, json_extract(payload_json, '$.key'), created_at)"
+    ),
+)
+
+
 async def init_db(
     engine: AsyncEngine,
     session_factory: async_sessionmaker[AsyncSession],
@@ -75,5 +100,11 @@ async def init_db(
                         "ALTER TABLE tasks ADD COLUMN notify_origin BOOLEAN NOT NULL DEFAULT 1"
                     )
                 )
+        for ddl in _COMPOSITE_INDEX_DDL:
+            await conn.execute(text(ddl))
+        if engine.dialect.name == "sqlite":
+            for ddl in _SQLITE_EXPRESSION_INDEX_DDL:
+                await conn.execute(text(ddl))
+            await conn.execute(text("ANALYZE"))
     repo = AgentRelayRepository(session_factory)
     await repo.seed_default_agents()
