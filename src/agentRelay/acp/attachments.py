@@ -221,19 +221,23 @@ async def format_attachments(
     parts: list[str] = []
 
     for att in attachments:
+        text = extract_text(att)
+        inline_text = text is not None and bool(text.strip()) and remaining > 0
+        limit = min(MAX_INLINE_CHARS, remaining) if inline_text else 0
+        truncated = inline_text and text is not None and len(text) > limit
+
+        # Never upload full text/DOCX attachments that fit inline: no URL is created.
         uploaded: dict[str, Any] | None = None
-        if att.data:
+        if att.data and (not inline_text or truncated):
             try:
                 uploaded = await upload(att.name, att.mime_type, att.data)
             except Exception:
                 uploaded = None
 
         link = str(uploaded["link"]) if uploaded and uploaded.get("link") else ""
-        text = extract_text(att)
 
-        if text is not None and text.strip() and remaining > 0:
-            limit = min(MAX_INLINE_CHARS, remaining)
-            if len(text) > limit:
+        if inline_text and text is not None:
+            if truncated:
                 snippet = text[:limit].rstrip() + "\n...[truncated]"
             else:
                 snippet = text

@@ -20,10 +20,12 @@ MAX_FILE_BYTES = 20 * 2**20
 TOO_LARGE = f"The file is larger than {MAX_FILE_BYTES // 2**20} MB"
 MAX_FILES = 8
 UPLOAD_SEC = 3600
+INBOUND_TTL_SEC = 600
+INBOUND_MAX_READS = 3
 DOWNLOAD_SEC = 60
 MAX_REDIRECTS = 3
-# Neither is a name that safe_name() returns, so they can never be read through a link.
-_WAITING, _RECEIVING = ".waiting", ".receiving"
+# None of these are names that safe_name() returns, so they can never be read through a link.
+_WAITING, _RECEIVING, _META = ".waiting", ".receiving", ".meta"
 
 # Shown in the page. Everything else is downloaded, so a file can never run as a web page.
 IMAGES = {
@@ -114,10 +116,24 @@ class FileStore:
         self.root = Path(root)
         self.base_url = base_url.rstrip("/")
 
-    def save(self, name: str, data: bytes) -> str:
+    def save(
+        self,
+        name: str,
+        data: bytes,
+        *,
+        ttl_sec: int | None = None,
+        max_reads: int | None = None,
+    ) -> str:
         """Store one file and return its public address."""
         path, url = self._new(name)
         path.write_bytes(data)
+        if ttl_sec is not None or max_reads is not None:
+            meta: dict[str, int | float] = {}
+            if ttl_sec is not None:
+                meta["expires"] = time.time() + ttl_sec
+            if max_reads is not None:
+                meta["reads_left"] = max_reads
+            (path.parent / _META).write_text(json.dumps(meta), encoding="utf-8")
         return url
 
     def reserve(self, name: str, owner: dict[str, str]) -> str:
@@ -146,6 +162,37 @@ class FileStore:
         path = self._path(token, name)
         return path if path and path.is_file() else None
 
+    def open_read(
+        self, token: str, name: str, *, consume: bool = True
+    ) -> tuple[Path | None, bool]:
+        """Return (path, is_ephemeral), enforcing TTL and read limits for inbound files."""
+        path = self.find(token, name)
+        if path is None:
+            return None, False
+        meta_path = path.parent / _META
+        if not meta_path.is_file():
+            return path, False
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            shutil.rmtree(path.parent, ignore_errors=True)
+            return None, False
+        if not isinstance(meta, dict):
+            shutil.rmtree(path.parent, ignore_errors=True)
+            return None, False
+        if "expires" in meta and time.time() > float(meta["expires"]):
+            shutil.rmtree(path.parent, ignore_errors=True)
+            return None, False
+        if "reads_left" in meta:
+            left = int(meta["reads_left"])
+            if left <= 0:
+                shutil.rmtree(path.parent, ignore_errors=True)
+                return None, False
+            if consume:
+                meta["reads_left"] = left - 1
+                meta_path.write_text(json.dumps(meta), encoding="utf-8")
+        return path, True
+
     def open_upload(self, token: str, name: str) -> dict[str, str] | None:
         """Return who reserved this address, or None. Only one upload at a time can hold it."""
         path = self._path(token, name)
@@ -169,12 +216,29 @@ class FileStore:
             receiving.unlink()
 
     def purge(self, older_than_days: int) -> int:
-        """Delete files as old as the messages that are deleted."""
-        cutoff = time.time() - older_than_days * 86400
-        old = [f for f in self.root.glob("*") if f.is_dir() and f.stat().st_mtime < cutoff]
-        for folder in old:
-            shutil.rmtree(folder, ignore_errors=True)
-        return len(old)
+        """Delete files as old as the messages that are deleted, plus expired inbound files."""
+        now = time.time()
+        cutoff = now - older_than_days * 86400
+        removed = 0
+        for folder in self.root.glob("*"):
+            if not folder.is_dir():
+                continue
+            expired = folder.stat().st_mtime < cutoff
+            meta_path = folder / _META
+            if not expired and meta_path.is_file():
+                try:
+                    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                    expired = (
+                        not isinstance(meta, dict)
+                        or ("expires" in meta and float(meta["expires"]) < now)
+                        or ("reads_left" in meta and int(meta["reads_left"]) <= 0)
+                    )
+                except (OSError, ValueError, TypeError):
+                    expired = True
+            if expired:
+                shutil.rmtree(folder, ignore_errors=True)
+                removed += 1
+        return removed
 
 
 router = APIRouter(include_in_schema=False)
@@ -182,7 +246,9 @@ router = APIRouter(include_in_schema=False)
 
 @router.api_route("/files/{token}/{name}", methods=["GET", "HEAD"])
 async def read_file(request: Request, token: str, name: str) -> FileResponse:
-    path = await asyncio.to_thread(request.app.state.files.find, token, name)
+    path, ephemeral = await asyncio.to_thread(
+        request.app.state.files.open_read, token, name, consume=request.method == "GET"
+    )
     if path is None:
         raise HTTPException(status_code=404, detail="File not found")
     image = IMAGES.get(path.suffix.lower())
@@ -192,7 +258,7 @@ async def read_file(request: Request, token: str, name: str) -> FileResponse:
         filename=name,
         content_disposition_type="inline" if image else "attachment",
         headers={
-            "Cache-Control": "private, max-age=86400",
+            "Cache-Control": "no-store" if ephemeral else "private, max-age=86400",
             "Content-Security-Policy": "default-src 'none'; sandbox",
             "X-Robots-Tag": "noindex",
         },

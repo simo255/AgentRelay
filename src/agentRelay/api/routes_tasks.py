@@ -11,7 +11,15 @@ from agentRelay.auth import AuthenticatedPrincipal, require_api_auth, require_ap
 from agentRelay.core.agents import normalize_agent
 from agentRelay.core.router import CHAT_TIMEOUT, AgentRouter
 from agentRelay.core.schemas import DispatchResult, HubStatusRead, TaskCreate, TaskRead, TaskSubmit
-from agentRelay.files import TOO_LARGE, file_link, named, read_limited, safe_name
+from agentRelay.files import (
+    INBOUND_MAX_READS,
+    INBOUND_TTL_SEC,
+    TOO_LARGE,
+    file_link,
+    named,
+    read_limited,
+    safe_name,
+)
 from agentRelay.ui.monitor import agent_issue, agent_status, quota_text
 from agentRelay.ui.problems import PROBLEMS
 
@@ -136,12 +144,20 @@ async def upload_inbound_file(
     if not body:
         raise HTTPException(status_code=400, detail="The file is empty")
     stored_name = safe_name(named(name, mime))
-    url = await asyncio.to_thread(request.app.state.files.save, stored_name, body)
+    url = await asyncio.to_thread(
+        request.app.state.files.save,
+        stored_name,
+        body,
+        ttl_sec=INBOUND_TTL_SEC,
+        max_reads=INBOUND_MAX_READS,
+    )
     return {
         "url": url,
         "name": stored_name,
         "size": len(body),
         "link": file_link(url),
+        "expires_in_sec": INBOUND_TTL_SEC,
+        "max_reads": INBOUND_MAX_READS,
     }
 
 
@@ -160,6 +176,18 @@ async def get_progress(
     """Return the latest note of the agent, after waiting for one the caller has not seen."""
     notes = await agent_router.wait_for_progress(task.id, seen, wait)
     return {"note": notes[-1] if notes else None, "count": len(notes)}
+
+
+@router.get("/tasks/{task_id}/stream")
+async def stream_task(
+    task: TaskRead = Depends(_readable_task),
+    offset: int = Query(default=0, ge=0),
+    wait: float = Query(default=0.0, ge=0.0, le=30.0),
+    agent_router: AgentRouter = Depends(_get_router),
+) -> dict[str, Any]:
+    """Return streamed text chunks emitted after `offset`, waiting up to `wait` seconds."""
+    text, next_offset, done = await agent_router.wait_for_stream(task.id, offset, wait)
+    return {"text": text, "offset": next_offset, "done": done}
 
 
 @router.post("/tasks", status_code=201)

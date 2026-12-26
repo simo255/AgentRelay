@@ -40,7 +40,10 @@ def _make_docx(paragraphs: list[str]) -> bytes:
     return buf.getvalue()
 
 
-async def test_upload_inbound_file_admin_only(client: httpx.AsyncClient) -> None:
+async def test_upload_inbound_file_admin_only(client: httpx.AsyncClient, app_instance) -> None:
+    import json
+    import time
+
     denied = await client.post(
         "/api/files",
         params={"name": "note.txt"},
@@ -67,9 +70,34 @@ async def test_upload_inbound_file_admin_only(client: httpx.AsyncClient) -> None
     payload = ok.json()
     assert payload["name"] == "shot.png"
     assert payload["size"] == len(PNG_1X1)
+    assert payload["expires_in_sec"] == 600
+    assert payload["max_reads"] == 3
     assert payload["link"].startswith("![shot.png](")
-    fetched = await client.get(payload["url"])
-    assert fetched.status_code == 200 and fetched.content == PNG_1X1
+
+    # Reads succeed up to max_reads (3), then return 404 and delete the folder.
+    for _ in range(3):
+        fetched = await client.get(payload["url"])
+        assert fetched.status_code == 200 and fetched.content == PNG_1X1
+        assert fetched.headers.get("cache-control") == "no-store"
+    exhausted = await client.get(payload["url"])
+    assert exhausted.status_code == 404
+    token = payload["url"].rsplit("/", 2)[-2]
+    assert not (app_instance.state.files.root / token).exists()
+
+    # Expired inbound file returns 404 and is deleted.
+    exp = await client.post(
+        "/api/files",
+        params={"name": "old.png"},
+        content=PNG_1X1,
+        headers={"Authorization": "Bearer test-secret-token", "Content-Type": "image/png"},
+    )
+    assert exp.status_code == 201
+    exp_url = exp.json()["url"]
+    exp_token = exp_url.rsplit("/", 2)[-2]
+    meta_path = app_instance.state.files.root / exp_token / ".meta"
+    meta_path.write_text(json.dumps({"expires": time.time() - 5, "reads_left": 3}), encoding="utf-8")
+    assert (await client.get(exp_url)).status_code == 404
+    assert not (app_instance.state.files.root / exp_token).exists()
 
 
 async def test_extract_and_format_all_attachment_types(tmp_path: Path) -> None:
@@ -117,14 +145,19 @@ async def test_extract_and_format_all_attachment_types(tmp_path: Path) -> None:
     assert extract_text(attachments[2]) == "First paragraph\nSecond paragraph"
     assert extract_text(attachments[3]) is None
 
+    uploaded_names: list[str] = []
+
     async def fake_upload(name: str, mime: str, data: bytes) -> dict[str, Any]:
+        uploaded_names.append(name)
         is_img = mime.startswith("image/")
         prefix = "!" if is_img else ""
         return {"url": f"https://relay.test/{name}", "link": f"{prefix}[{name}](https://relay.test/{name})"}
 
     formatted = await format_attachments(attachments, fake_upload)
+    # Only binaries are uploaded; inline text/DOCX never create a URL.
+    assert uploaded_names == ["image.png", "doc.pdf"]
     assert "Attached image: ![image.png](https://relay.test/image.png)" in formatted
-    assert "Attached file: [prices.csv](https://relay.test/prices.csv)" in formatted
+    assert "Attached file: prices.csv" in formatted
     assert "item,price" in formatted
     assert "First paragraph\nSecond paragraph" in formatted
     assert "Attached file: [doc.pdf](https://relay.test/doc.pdf)" in formatted
