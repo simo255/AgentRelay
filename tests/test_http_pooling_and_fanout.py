@@ -223,18 +223,18 @@ async def test_mcp_event_manager_reuses_clients_and_disables_redirects(monkeypat
         ],
     )
 
-    mgr = MCPEventManager(event_webhook_url="https://hooks.example.org/static")
+    mgr = MCPEventManager(event_webhook_url="https://93.184.216.34/static")
     assert created == []
 
     secret = _test_secret()
     await mgr.subscribe_webhook(
-        "task.assigned", {"to_agent": "dots"}, "https://hooks.example.org/sub1", secret
+        "task.assigned", {"to_agent": "dots"}, "https://93.184.216.34/sub1", secret
     )
     mgr.subscriptions["sub_redirect"] = MCPEventSubscription(
         subscription_id="sub_redirect",
         event_name="task.assigned",
         to_agent="dots",
-        url="https://hooks.example.org/redirect",
+        url="https://93.184.216.34/redirect",
         secret=secret,
         refresh_before="2099-01-01T00:00:00Z",
     )
@@ -310,7 +310,7 @@ async def test_emit_task_event_concurrent_bounded_by_semaphore() -> None:
         httpx.AsyncClient(transport=transport, follow_redirects=False) as sub_client,
     ):
         mgr = MCPEventManager(
-            event_webhook_url="https://hooks.example.org/static",
+            event_webhook_url="https://93.184.216.34/static",
             max_concurrency=3,
             webhook_client=webhook_client,
             subscription_client=sub_client,
@@ -321,7 +321,7 @@ async def test_emit_task_event_concurrent_bounded_by_semaphore() -> None:
                 subscription_id=f"sub_{i}",
                 event_name="task.assigned",
                 to_agent="dots",
-                url=f"https://hooks.example.org/sub/{i}",
+                url=f"https://93.184.216.34/sub/{i}",
                 secret=secret,
                 refresh_before="2099-01-01T00:00:00Z",
             )
@@ -329,7 +329,7 @@ async def test_emit_task_event_concurrent_bounded_by_semaphore() -> None:
         delivered = await mgr.emit_task_event("dots", "task-sem", "Sem", "Test")
         assert delivered is True
         assert len(received) == 9
-        assert "https://hooks.example.org/static" in received
+        assert "https://93.184.216.34/static" in received
         assert 1 < max_in_flight <= 3
 
 
@@ -355,7 +355,7 @@ async def test_emit_task_event_slow_subscriber_does_not_block_healthy_subscriber
             subscription_id="sub_slow",
             event_name="task.assigned",
             to_agent="dots",
-            url="https://hooks.example.org/slow",
+            url="https://93.184.216.34/slow",
             secret=secret,
             refresh_before="2099-01-01T00:00:00Z",
         )
@@ -364,16 +364,16 @@ async def test_emit_task_event_slow_subscriber_does_not_block_healthy_subscriber
                 subscription_id=f"sub_fast_{i}",
                 event_name="task.assigned",
                 to_agent="dots",
-                url=f"https://hooks.example.org/fast/{i}",
+                url=f"https://93.184.216.34/fast/{i}",
                 secret=secret,
                 refresh_before="2099-01-01T00:00:00Z",
             )
 
         delivered = await mgr.emit_task_event("dots", "task-iso", "Iso", "Test")
         assert delivered is True
-        slow_t = finished_at["https://hooks.example.org/slow"]
+        slow_t = finished_at["https://93.184.216.34/slow"]
         for i in range(4):
-            fast_t = finished_at[f"https://hooks.example.org/fast/{i}"]
+            fast_t = finished_at[f"https://93.184.216.34/fast/{i}"]
             assert fast_t < slow_t
 
 
@@ -405,7 +405,7 @@ async def test_emit_task_event_prunes_404_and_410_with_single_save(tmp_path) -> 
                 subscription_id=sub_id,
                 event_name="task.assigned",
                 to_agent="dots",
-                url=f"https://hooks.example.org/{suffix}",
+                url=f"https://93.184.216.34/{suffix}",
                 secret=secret,
                 refresh_before="2099-01-01T00:00:00Z",
             )
@@ -430,9 +430,14 @@ async def test_emit_task_event_prunes_404_and_410_with_single_save(tmp_path) -> 
         assert set(reloaded.subscriptions.keys()) == {"sub_ok_1", "sub_ok_2"}
 
 
-async def test_benchmark_mcp_fanout_scales_with_single_subscriber_delay() -> None:
+async def test_benchmark_mcp_fanout_scales_with_single_subscriber_delay(monkeypatch) -> None:
     """5 subscribers with 200ms latency each must finish in ~1x delay, not 5x."""
     delay_sec = 0.2
+    # Allow only this test to reach its loopback latency fixture.
+    monkeypatch.setattr(
+        "agentRelay.mcp_server.events.validate_webhook_url",
+        lambda url: (httpx.URL(url), "127.0.0.1"),
+    )
     num_subscribers = 5
     async with _local_keepalive_server(delay_sec=delay_sec) as (base_url, state):
         mgr = MCPEventManager()

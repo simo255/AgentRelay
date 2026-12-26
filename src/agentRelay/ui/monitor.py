@@ -153,10 +153,15 @@ def exchange(
     else:
         phases = [("wait", "Until the reply" if not active else "Waiting", total)]
 
+    follow_up = (
+        task.follow_up
+        if hasattr(task, "follow_up")
+        else any(x in task.instructions for x in FOLLOW_UPS)
+    )
     return {
         "task": task, "source": task.sender, "active": active,
         "state": state, "problem": problem, "total": total,
-        "phases": phases, "follow_up": any(x in task.instructions for x in FOLLOW_UPS),
+        "phases": phases, "follow_up": follow_up,
         "events": events, "offset": offset,
         "note": (progress.payload_json["note"] if active and progress
                  else task.error_message if state == "stopped" and task.error_message in REASONS
@@ -322,16 +327,37 @@ def _age(seconds: float) -> str:
         f"{age.seconds // 3600} h {age.seconds % 3600 // 60} min")
 
 
-async def overview(state: Any) -> dict[str, Any]:
+async def overview(state: Any, q: str | None = None) -> dict[str, Any]:
     repo = state.repository
     agents = (await state.router.get_hub_status()).agents
-    tasks = await repo.list_tasks(limit=100, hide_errors=NEVER_SENT)
-    events = await repo.list_events(limit=1000)
+    names = {a.id: a.display_name for a in agents} | APPS
+    query = (q or "").strip()
+    match_agents = (
+        [
+            key
+            for key, label in names.items()
+            if query.lower() in key.lower() or query.lower() in label.lower()
+        ]
+        if query
+        else ()
+    )
+    tasks = await repo.list_task_summaries(
+        limit=100,
+        hide_errors=NEVER_SENT,
+        follow_ups=FOLLOW_UPS,
+        query=query or None,
+        match_agents=match_agents,
+    )
+    active_tasks = [t for t in tasks if t.status not in {"completed", "failed"}]
     by_task: dict[str, list] = {}
-    for event in reversed(events):
-        data = event.payload_json
-        for key in {data.get("task_id"), *data.get("ids", [])} - {None}:
-            by_task.setdefault(key, []).append(event)
+    if active_tasks:
+        active_ids = {t.id for t in active_tasks}
+        since = min(t.created_at for t in active_tasks) - timedelta(seconds=1)
+        events = await repo.list_active_task_events(active_ids, since=since)
+        for event in events:
+            data = event.payload_json
+            for key in ({data.get("task_id"), *data.get("ids", [])} & active_ids):
+                by_task.setdefault(key, []).append(event)
     now = datetime.now(UTC)
     steps = await delivery_steps(state)
     rows = [exchange(t, by_task.get(t.id, []), now, steps.get(t.id)) for t in tasks]
@@ -363,7 +389,7 @@ async def overview(state: Any) -> dict[str, Any]:
 
     return {
         "rows": rows, "cards": cards,
-        "names": {a.id: a.display_name for a in agents} | APPS, "apps": APPS,
+        "names": names, "apps": APPS, "query": query,
         "problems": PROBLEMS, "states": STATES, "agent_states": AGENT_STATES,
         "active": sum(r["active"] for r in rows),
         "broken": sum(bool(r["problem"]) for r in rows),

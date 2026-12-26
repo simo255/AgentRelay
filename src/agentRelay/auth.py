@@ -399,6 +399,8 @@ class AuthManager:
             )
         existing = self.clients.get(client_id)
         if existing is not None:
+            if redirect_uri not in existing.redirect_uris:
+                raise ValueError("URI must match registered redirect_uris")
             changed = not existing.approved
             existing.approved = True
             if changed:
@@ -780,7 +782,7 @@ def create_oauth_router(auth_manager: AuthManager) -> APIRouter:
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>AgentRelay — Authorize MCP Client</title>
+  <title>AgentRelay â€” Authorize MCP Client</title>
   <style>
     body {{ font-family: system-ui, sans-serif; background: #0f172a; color: #e2e8f0;
            display: flex; align-items: center; justify-content: center;

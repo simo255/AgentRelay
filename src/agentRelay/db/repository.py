@@ -6,13 +6,13 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import and_, delete, func, or_, select, text, update
+from sqlalchemy import and_, delete, func, literal, or_, select, text, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from agentRelay.core.agents import AGENTS
-from agentRelay.core.schemas import AgentRead, EventLogRead, TaskRead
+from agentRelay.core.schemas import AgentRead, EventLogRead, TaskRead, TaskSummary
 from agentRelay.db.models import Agent, Delivery, EventLog, Task, utc_now
 
 _SQLITE_BIND_CHUNK = 500
@@ -171,6 +171,71 @@ class AgentRelayRepository:
             stmt = stmt.order_by(Task.created_at.desc()).limit(limit)
             rows = (await session.execute(stmt)).scalars().all()
             return [TaskRead.model_validate(row) for row in rows]
+
+    async def list_task_summaries(
+        self,
+        limit: int = 100,
+        *,
+        hide_errors: Collection[str] = (),
+        follow_ups: Collection[str] = (),
+        query: str | None = None,
+        match_agents: Collection[str] = (),
+    ) -> list[TaskSummary]:
+        """Return lightweight task rows without instructions/result blobs for the UI overview."""
+        follow_up_expr = (
+            or_(*(func.instr(Task.instructions, phrase) > 0 for phrase in follow_ups))
+            if follow_ups
+            else literal(False)
+        ).label("follow_up")
+        stmt = select(
+            Task.id,
+            Task.from_agent,
+            Task.to_agent,
+            Task.title,
+            Task.app,
+            Task.status,
+            Task.error_message,
+            Task.created_at,
+            Task.updated_at,
+            follow_up_expr,
+        )
+        if hide_errors:
+            stmt = stmt.where(func.coalesce(Task.error_message, "").not_in(hide_errors))
+        cleaned = (query or "").strip()
+        if cleaned:
+            escaped = cleaned.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            pattern = f"%{escaped}%"
+            conditions = [
+                Task.title.ilike(pattern, escape="\\"),
+                Task.instructions.ilike(pattern, escape="\\"),
+                Task.result.ilike(pattern, escape="\\"),
+            ]
+            if match_agents:
+                agent_ids = list(match_agents)
+                conditions.extend([
+                    Task.from_agent.in_(agent_ids),
+                    Task.to_agent.in_(agent_ids),
+                    Task.app.in_(agent_ids),
+                ])
+            stmt = stmt.where(or_(*conditions))
+        stmt = stmt.order_by(Task.created_at.desc()).limit(limit)
+        async with self._session_factory() as session:
+            rows = (await session.execute(stmt)).all()
+            return [
+                TaskSummary(
+                    id=row.id,
+                    from_agent=row.from_agent,
+                    to_agent=row.to_agent,
+                    title=row.title,
+                    app=row.app,
+                    status=row.status,
+                    error_message=row.error_message,
+                    created_at=row.created_at,
+                    updated_at=row.updated_at,
+                    follow_up=bool(row.follow_up),
+                )
+                for row in rows
+            ]
 
     async def gateway_signal(self, agent_id: str) -> tuple[int, str | None]:
         """Return the open count and newest ID of tasks sent by an OpenMausBot ACP bot.
@@ -559,6 +624,36 @@ class AgentRelayRepository:
             )
             await session.commit()
             return tasks.rowcount, events.rowcount
+
+    async def list_active_task_events(
+        self,
+        task_ids: Collection[str],
+        *,
+        since: datetime | None = None,
+    ) -> list[EventLogRead]:
+        """Return agent_woken, mcp_listed, and task_progress events for the given active tasks."""
+        ids = list(task_ids)
+        if not ids:
+            return []
+        async with self._session_factory() as session:
+            ids_json = func.coalesce(EventLog.payload_json["ids"].as_string(), "")
+            stmt = select(EventLog).where(
+                or_(
+                    (
+                        EventLog.event_type.in_(["agent_woken", "task_progress"])
+                        & EventLog.payload_json["task_id"].as_string().in_(ids)
+                    ),
+                    (
+                        (EventLog.event_type == "mcp_listed")
+                        & or_(*(func.instr(ids_json, task_id) > 0 for task_id in ids))
+                    ),
+                )
+            )
+            if since is not None:
+                stmt = stmt.where(EventLog.created_at >= since)
+            stmt = stmt.order_by(EventLog.id.asc())
+            rows = (await session.execute(stmt)).scalars().all()
+            return [EventLogRead.model_validate(row) for row in rows]
 
     async def list_events(self, limit: int = 50) -> list[EventLogRead]:
         """Return recent event logs in reverse chronological order."""

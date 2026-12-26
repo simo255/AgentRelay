@@ -26,7 +26,7 @@
 </div>
 <ol class="list">
 {% for r in rows %}{% set t=r.task %}
-<li data-agents="{{ r.source }} {{ t.to_agent }}" data-active="{{ 'yes' if r.active }}" data-problem="{{ 'yes' if r.problem }}" data-text="{{ (t.title ~ ' ' ~ t.instructions ~ ' ' ~ (t.result or ''))|lower }}">
+<li data-agents="{{ r.source }} {{ t.to_agent }}" data-active="{{ 'yes' if r.active }}" data-problem="{{ 'yes' if r.problem }}" data-text="{{ (t.title ~ ' ' ~ names.get(r.source, r.source) ~ ' ' ~ names.get(t.to_agent, t.to_agent))|lower }}">
 <a href="#x/{{ t.id }}" id="row-{{ t.id }}">
 <span class="route">{{ names.get(r.source,r.source) }} <span aria-label="to">→</span> {{ names.get(t.to_agent,t.to_agent) }}</span>
 <span class="when">{{ stamp(t.created_at,'short') }}</span>
@@ -36,5 +36,5 @@
 </a></li>
 {% endfor %}
 </ol>
-{% if not rows %}<div class="empty"><h2>No exchanges yet</h2><p>Connect your first agent, then send it a message.</p><a class="button" href="#setup/dots">Connect an agent</a></div>{% endif %}
+{% if not rows and not query %}<div class="empty"><h2>No exchanges yet</h2><p>Connect your first agent, then send it a message.</p><a class="button" href="#setup/dots">Connect an agent</a></div>{% endif %}
 </div>

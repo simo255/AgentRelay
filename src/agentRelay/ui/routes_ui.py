@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 from collections.abc import AsyncIterator
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi import APIRouter, Depends, Form, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
 
@@ -42,10 +43,81 @@ async def dashboard_page(request: Request) -> HTMLResponse:
     return templates.TemplateResponse(request, "dashboard.html", ctx)
 
 
+def _duration_key(seconds: float | None) -> str:
+    if seconds is None:
+        return "-"
+    if seconds >= 3600:
+        return f"h:{int(seconds // 3600)}:{int((seconds % 3600) // 60)}"
+    if seconds >= 60:
+        return f"m:{int(seconds // 60)}:{int(seconds % 60)}"
+    if seconds < 1:
+        return "<1"
+    return f"s:{round(seconds)}"
+
+
+def _exchanges_etag(ctx: dict) -> str:
+    fingerprint = {
+        "q": ctx["query"],
+        "active": ctx["active"],
+        "broken": ctx["broken"],
+        "median": _duration_key(ctx["median"]),
+        "sample": ctx["sample"],
+        "names": ctx["names"],
+        "cards": [
+            (
+                c["seen"],
+                c["agent"].id,
+                c["agent"].display_name,
+                c["agent"].status,
+                utc(c["last"]).isoformat() if c["last"] else None,
+                _duration_key(c["typical"]),
+                c["quota"],
+                utc(c["login"]).isoformat() if c["login"] else None,
+                c["issue"],
+            )
+            for c in ctx["cards"]
+        ],
+        "rows": [
+            (
+                r["source"],
+                r["task"].id,
+                r["task"].to_agent,
+                r["task"].title,
+                utc(r["task"].created_at).isoformat(),
+                r["active"],
+                r["problem"],
+                r["state"],
+                r["follow_up"],
+                _duration_key(r["total"]),
+            )
+            for r in ctx["rows"]
+        ],
+    }
+    raw = json.dumps(fingerprint, separators=(",", ":"), sort_keys=True).encode()
+    return f'"{hashlib.sha256(raw).hexdigest()[:24]}"'
+
+
+def _etag_matches(header: str | None, etag: str) -> bool:
+    if not header:
+        return False
+    target = etag.removeprefix("W/").strip()
+    for raw in header.split(","):
+        candidate = raw.strip()
+        if candidate == "*" or candidate.removeprefix("W/").strip() == target:
+            return True
+    return False
+
+
 @router.get("/partials/exchanges", response_class=HTMLResponse)
-async def exchanges_panel(request: Request) -> HTMLResponse:
+async def exchanges_panel(request: Request, q: str | None = None) -> Response:
     request.app.state.bridges["muse"].refresh_quota_soon()
-    return templates.TemplateResponse(request, "exchanges.html", await overview(request.app.state))
+    ctx = await overview(request.app.state, q=q)
+    etag = _exchanges_etag(ctx)
+    headers = {"ETag": etag, "Cache-Control": "no-cache"}
+    if _etag_matches(request.headers.get("if-none-match"), etag):
+        return Response(status_code=304, headers=headers)
+    html = templates.get_template("exchanges.html").render({"request": request, **ctx})
+    return HTMLResponse(content=html, headers=headers)
 
 
 @router.get("/partials/exchange/{task_id}", response_class=HTMLResponse)

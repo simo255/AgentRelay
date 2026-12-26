@@ -449,7 +449,7 @@ class MCPEventManager:
                             resp.status_code,
                             resp.text,
                         )
-                    except httpx.HTTPError as exc:
+                    except (httpx.HTTPError, ValueError) as exc:
                         logger.warning("Failed to push MCP Event to webhook: %s", exc)
                     return False, None
 
@@ -530,7 +530,7 @@ class MCPEventManager:
                             resp.status_code,
                             resp.text,
                         )
-                    except httpx.HTTPError as exc:
+                    except (httpx.HTTPError, ValueError) as exc:
                         logger.warning(
                             "Failed to deliver MCP event to %s: %s",
                             sub.subscription_id,

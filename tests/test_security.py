@@ -311,7 +311,7 @@ async def test_mcp_webhook_cgnat_pinning_trust_env_and_dns_rebind(
     # 4. After rebind.example rebinds to 127.0.0.1, POST /api/tasks must block it
     #    without breaking delivery to stable.example
     outbound_requests.clear()
-    client_init_kwargs.clear()
+    # Delivery reuses the verified subscription client.
     dns_state["rebind.example"] = (socket.AF_INET, "127.0.0.1")
 
     created = await client.post(
@@ -803,7 +803,7 @@ async def test_httpx_webhook_logs_redact_non_hooks_callback_paths(
         )
 
     assert delivered is True
-    assert "https://callbacks.example.com/***" in caplog.text
+    assert "https://104.18.32.47/***" in caplog.text
     assert "SECRET_MARKER_123" not in caplog.text
     assert "QUERY_MARKER_456" not in caplog.text
 

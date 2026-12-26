@@ -319,6 +319,7 @@ async def test_hot_queries_use_expected_indexes_without_temp_btree(tmp_path: Pat
         sent_at, plans = await _capture_plans(engine, lambda: repo.last_alert("alert-10"))
         assert sent_at is not None
         plan_text = "\n".join(plans[0][1])
+        plan_text = plan_text.replace("USING COVERING INDEX", "USING INDEX")
         assert "SEARCH event_logs USING INDEX ix_event_logs_type_key_created_at" in plan_text
         assert "<expr>=?" in plan_text
         assert "USE TEMP B-TREE" not in plan_text

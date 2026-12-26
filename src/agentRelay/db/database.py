@@ -113,6 +113,12 @@ async def init_db(
         if engine.dialect.name == "sqlite":
             for ddl in _SQLITE_EXPRESSION_INDEX_DDL:
                 await conn.execute(text(ddl))
+            await conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_event_logs_type_created "
+                    "ON event_logs (event_type, created_at)"
+                )
+            )
             await conn.execute(text("ANALYZE"))
     repo = AgentRelayRepository(session_factory)
     await repo.seed_default_agents()

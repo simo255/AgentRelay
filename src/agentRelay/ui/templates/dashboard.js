@@ -1,7 +1,9 @@
 const $ = id => document.getElementById(id)
 const all = (selector, root = document) => [...root.querySelectorAll(selector)]
 const dialog = document.querySelector('dialog')
-let filter = 'all', agent = '', open = '', timer, sequence = 0, online = false
+let filter = 'all', agent = '', open = '', currentPage = 'x', timer, searchTimer, sequence = 0, online = false
+let exchangesEtag = '', appliedQuery = ''
+const isActiveView = () => !document.hidden && currentPage === 'x'
 
 function times(root = document) {
   for (const t of all('time', root)) {
@@ -23,10 +25,12 @@ function times(root = document) {
 
 function show() {
   const words = $('search').value.trim().toLowerCase()
+  const serverFiltered = words === appliedQuery.toLowerCase()
   let count = 0
   for (const row of all('.list li')) {
     const match = (filter === 'all' || row.dataset[filter] === 'yes') &&
-      (!agent || row.dataset.agents.split(' ').includes(agent)) && row.dataset.text.includes(words)
+      (!agent || row.dataset.agents.split(' ').includes(agent)) &&
+      (serverFiltered || row.dataset.text.includes(words))
     row.hidden = !match
     count += match
     const link = row.firstElementChild
@@ -35,7 +39,7 @@ function show() {
   }
   for (const b of all('[data-filter]')) b.setAttribute('aria-pressed', b.dataset.filter === filter)
   for (const b of all('[data-agent]')) b.setAttribute('aria-pressed', b.dataset.agent === agent)
-  $('none').hidden = count > 0 || !document.querySelector('.list li')
+  $('none').hidden = count > 0 || (!document.querySelector('.list li') && !words)
 }
 
 async function request(url, options = {}) {
@@ -67,29 +71,56 @@ function swap(old, next) {
   if (key) next.querySelector(key)?.focus({preventScroll: true})
 }
 
+async function loadExchanges(query) {
+  const url = query ? '/ui/partials/exchanges?q=' + encodeURIComponent(query) : '/ui/partials/exchanges'
+  const headers = {}
+  if (exchangesEtag && query.toLowerCase() === appliedQuery.toLowerCase()) {
+    headers['If-None-Match'] = exchangesEtag
+  }
+  const response = await fetch(url, {headers, signal: AbortSignal.timeout(15000)})
+  if (response.status === 304) return null
+  if (!response.ok) {
+    throw new Error({401: 'Your session expired. Reload the page and sign in again.',
+      404: 'This exchange no longer exists.', 409: 'This message is still open. Stop it first.', 400: 'Check both agents and the message.'}[response.status] ||
+      'The server answered with error ' + response.status + '.')
+  }
+  const html = await response.text()
+  return {
+    el: new DOMParser().parseFromString(html, 'text/html').getElementById('exchanges'),
+    etag: response.headers.get('ETag') || '',
+  }
+}
+
 async function refresh() {
   clearTimeout(timer)
-  const turn = ++sequence, wanted = open
+  if (!isActiveView()) return
+  const turn = ++sequence, wanted = open, query = $('search').value.trim()
   try {
-    const list = await load('/ui/partials/exchanges', 'exchanges')
+    const list = await loadExchanges(query)
     const item = wanted && await load('/ui/partials/exchange/' + encodeURIComponent(wanted), 'exchange')
     if (turn !== sequence) return
-    swap($('exchanges'), list)
+    if (list) {
+      exchangesEtag = list.etag
+      appliedQuery = query
+      swap($('exchanges'), list.el)
+      show()
+    } else {
+      times($('exchanges'))
+    }
     if (item) {
       const old = $('exchange')
       if (old) swap(old, item)
       else { $('detail').replaceChildren(item); times(item) }
     }
-    show()
     $('error').textContent = ''
   } catch (error) {
     if (turn === sequence) $('error').textContent = (error.name === 'Error' ? error.message :
       'The server cannot be reached.') + ' What you see may be out of date. Trying again.'
   } finally {
-    if (turn === sequence) schedule(Number($('exchanges').dataset.active) ? 5000 : 30000)
+    if (turn === sequence && isActiveView()) schedule(Number($('exchanges').dataset.active) ? 5000 : 30000)
   }
 }
-function schedule(delay) { clearTimeout(timer); timer = setTimeout(refresh, delay) }
+function schedule(delay) { clearTimeout(timer); if (isActiveView()) timer = setTimeout(refresh, delay) }
 
 async function read(id) {
   open = id
@@ -113,13 +144,21 @@ async function read(id) {
 function navigate() {
   const [name, part = ''] = location.hash.slice(1).split('/')
   const page = ['setup', 'help'].includes(name) ? name : 'x'
+  const wasPage = currentPage
+  currentPage = page
   for (const main of all('[data-page]')) main.hidden = main.dataset.page !== page
   for (const a of all('nav a')) {
     if (a.hash === '#' + page) a.setAttribute('aria-current', 'page')
     else a.removeAttribute('aria-current')
   }
-  if (page === 'x') read(part)
-  else document.body.classList.remove('reading')
+  if (page === 'x') {
+    read(part)
+    if (wasPage !== 'x' && !document.hidden) refresh()
+  } else {
+    clearTimeout(timer)
+    clearTimeout(searchTimer)
+    document.body.classList.remove('reading')
+  }
   if (page === 'setup') {
     const id = all('[data-guide]').some(g => g.dataset.guide === part) ? part : 'dots'
     for (const g of all('[data-guide]')) g.hidden = g.dataset.guide !== id
@@ -153,8 +192,20 @@ document.addEventListener('click', async event => {
     }
   }
 })
-$('reset').onclick = () => { filter = 'all'; agent = $('search').value = ''; show(); $('search').focus() }
-$('search').oninput = show
+$('reset').onclick = () => {
+  filter = 'all'; agent = $('search').value = ''
+  clearTimeout(searchTimer)
+  show()
+  $('search').focus()
+  if (appliedQuery) refresh()
+}
+$('search').oninput = () => {
+  show()
+  clearTimeout(searchTimer)
+  const query = $('search').value.trim()
+  if (query.toLowerCase() === appliedQuery.toLowerCase()) return
+  searchTimer = setTimeout(() => { if (isActiveView()) refresh() }, 250)
+}
 
 // The same form writes a new message or sends an old one again, by the route it first took.
 const form = dialog.querySelector('form'), stopBox = $('stop-box'), intro = $('new-text').textContent
@@ -216,6 +267,14 @@ stream.onerror = () => { online = false; status() }
 for (const name of ['task_created', 'agent_woken', 'task_progress', 'task_completed', 'sync_error']) {
   stream.addEventListener(name, () => schedule(250))
 }
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    clearTimeout(timer)
+    clearTimeout(searchTimer)
+  } else if (currentPage === 'x') {
+    refresh()
+  }
+})
 window.onhashchange = navigate
 times()
 navigate()
