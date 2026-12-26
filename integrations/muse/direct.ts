@@ -132,12 +132,33 @@ async function run() {
       ? AbortSignal.any([status.deadline, stop.signal])
       : AbortSignal.any([AbortSignal.timeout(90000), stop.signal])
     const media = new Map<string, MuseMediaPart[]>()
+    const sentByMsg = new Map<string, string>()
+    let currentMsgId = ''
+    let streamBlocked = false
+    let emittedAny = false
     const result = await streamChat(gw, channel, {
       text: prompt, sessionId, nodeId: randomUUID(),
       onAck: () => { if (!production) console.log('ack', elapsed()) }
     }, update => {
       if (update.media) media.set(update.messageId, update.media)
       if (!production && !first && update.text) console.log('first', first = elapsed())
+      if (production && !streamBlocked) {
+        if (update.media?.length || (update.text && /(?:muse-artifact:\/\/|\]\(muse-|\]\(\/)/.test(update.text))) {
+          streamBlocked = true
+        } else if (update.text) {
+          const prev = sentByMsg.get(update.messageId) ?? ''
+          if (update.text.startsWith(prev) && update.text.length > prev.length) {
+            let delta = update.text.slice(prev.length)
+            if (currentMsgId && currentMsgId !== update.messageId && emittedAny) {
+              delta = '\n\n' + delta
+            }
+            currentMsgId = update.messageId
+            sentByMsg.set(update.messageId, update.text)
+            emittedAny = true
+            console.log(JSON.stringify({ delta }))
+          }
+        }
+      }
     }, { deadline })
     if (production) {
       if (result.sessionId !== sessionId) throw Error()

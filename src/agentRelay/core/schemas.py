@@ -18,6 +18,7 @@ EventType = Literal[
     "task_created",
     "agent_woken",
     "task_progress",
+    "task_stream",
     "task_completed",
     "sync_error",
 ]

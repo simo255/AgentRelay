@@ -365,6 +365,47 @@ class ACPGateway:
             await self._emit_text_chunk(sid, line)
             await self._reply(req_id, {"stopReason": "end_turn"})
 
+    async def _stream(
+        self,
+        client: httpx.AsyncClient,
+        sid: str,
+        task_id: str,
+        streamed: list[str],
+    ) -> None:
+        """Forward live streamed text chunks from AgentRelay to the ACP chat."""
+        offset = 0
+        while True:
+            try:
+                resp = await client.get(
+                    f"{self.base_url}/api/tasks/{task_id}/stream",
+                    params={"offset": offset, "wait": 20.0},
+                    headers=self._headers(),
+                    timeout=25.0,
+                )
+            except (httpx.HTTPError, ValueError):
+                await asyncio.sleep(1.0)
+                continue
+            if resp.status_code == 404:
+                return
+            if resp.status_code != 200:
+                await asyncio.sleep(1.0)
+                continue
+            try:
+                data = resp.json()
+            except ValueError:
+                await asyncio.sleep(1.0)
+                continue
+            chunk = str(data.get("text") or "")
+            offset = int(data.get("offset", offset))
+            done = bool(data.get("done"))
+            if chunk:
+                if step := self._open_steps.pop(task_id, None):
+                    await self._tool_status(sid, step, "completed", "Streaming reply")
+                streamed.append(chunk)
+                await self._emit_text_chunk(sid, chunk)
+            if done:
+                return
+
     async def _read_note(
         self, client: httpx.AsyncClient, task_id: str, seen: int, wait: float
     ) -> dict[str, Any]:
@@ -505,12 +546,24 @@ class ACPGateway:
             progress = asyncio.create_task(
                 self._progress(client, session.session_id, task_id, session.target_agent)
             )
+            streamed: list[str] = []
+            streamer = (
+                asyncio.create_task(
+                    self._stream(client, session.session_id, task_id, streamed)
+                )
+                if session.target_agent == "muse"
+                else None
+            )
             completed = None
             try:
                 completed = await self._wait_relay_task(client, task_id)
             finally:
                 progress.cancel()
-                await asyncio.gather(progress, return_exceptions=True)
+                if streamer is not None:
+                    streamer.cancel()
+                    await asyncio.gather(progress, streamer, return_exceptions=True)
+                else:
+                    await asyncio.gather(progress, return_exceptions=True)
                 if step := self._open_steps.pop(task_id, None):
                     ok = completed and completed.get("status") == "completed"
                     await self._tool_status(
@@ -539,7 +592,15 @@ class ACPGateway:
                     await self._push_muse_usage(client, session.session_id)
                 answer = str(completed.get("result") or "")
                 session.append_turn(user_text, answer)
-                await self._emit_text_chunk(session.session_id, answer)
+                already = "".join(streamed)
+                if not already:
+                    await self._emit_text_chunk(session.session_id, answer)
+                elif answer == already:
+                    pass
+                elif answer.startswith(already):
+                    await self._emit_text_chunk(session.session_id, answer[len(already):])
+                elif answer:
+                    await self._emit_text_chunk(session.session_id, "\n\n" + answer)
             else:
                 err = completed.get("error_message") or completed.get("result") or "Task failed"
                 await self._emit_text_chunk(

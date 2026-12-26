@@ -52,6 +52,8 @@ ACCEPTS_LATE_REPLY = {CHAT_TIMEOUT, NO_ANSWER}
 # Keeps a looping agent from filling the log.
 MAX_PROGRESS_NOTES = 30
 MAX_NOTE_LENGTH = 160
+MAX_STREAM_TASKS = 64
+MAX_STREAM_TASK_BYTES = 512 * 1024
 
 
 class TaskRevised(ValueError):
@@ -83,6 +85,8 @@ class AgentRouter:
         self._loop: asyncio.Task[None] | None = None
         self._jobs: set[asyncio.Task[Any]] = set()
         self._closing = False
+        self._stream_chunks: dict[str, list[str]] = {}
+        self._stream_bytes: dict[str, int] = {}
         self.muse_direct = None
         self.gemini_direct = None
         # Set by the application, which knows the logins and wake-up signals.
@@ -644,6 +648,63 @@ class AgentRouter:
             },
         )
         return updated
+
+    async def append_stream(self, task_id: str, delta: str) -> None:
+        """Append a live streamed chunk in memory and notify listeners without DB logging."""
+        if not delta:
+            return
+        if task_id not in self._stream_chunks and len(self._stream_chunks) >= MAX_STREAM_TASKS:
+            oldest = next(iter(self._stream_chunks))
+            self._stream_chunks.pop(oldest, None)
+            self._stream_bytes.pop(oldest, None)
+        size = len(delta.encode("utf-8"))
+        used = self._stream_bytes.get(task_id, 0)
+        if used + size > MAX_STREAM_TASK_BYTES:
+            return
+        chunks = self._stream_chunks.setdefault(task_id, [])
+        chunks.append(delta)
+        self._stream_bytes[task_id] = used + size
+        await self.event_bus.publish(
+            BusEvent(
+                event_type="task_stream",
+                source_agent="hub",
+                payload={"task_id": task_id, "offset": len(chunks)},
+                created_at=utc_now(),
+            )
+        )
+
+    async def wait_for_stream(
+        self, task_id: str, offset: int = 0, timeout_sec: float = 0.0
+    ) -> tuple[str, int, bool]:
+        """Return streamed text after `offset`, waiting up to `timeout_sec` seconds."""
+        async def _is_done() -> bool:
+            task = await self.repository.get_task(task_id)
+            return task is None or task.status in {"completed", "failed"}
+
+        deadline = time.monotonic() + max(0.0, timeout_sec)
+        async with self.event_bus.subscribe() as queue:
+            chunks = self._stream_chunks.get(task_id, [])
+            if len(chunks) > offset:
+                return "".join(chunks[offset:]), len(chunks), await _is_done()
+            if await _is_done():
+                return "", len(chunks), True
+            while (remaining := deadline - time.monotonic()) > 0:
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=remaining)
+                except TimeoutError:
+                    break
+                if event.payload.get("task_id") != task_id:
+                    continue
+                if event.event_type not in {"task_stream", "task_completed"}:
+                    continue
+                chunks = self._stream_chunks.get(task_id, [])
+                done = event.event_type == "task_completed"
+                if len(chunks) > offset:
+                    return "".join(chunks[offset:]), len(chunks), done
+                if done:
+                    return "", len(chunks), True
+            chunks = self._stream_chunks.get(task_id, [])
+            return "", len(chunks), False
 
     async def wait_for_task(
         self,

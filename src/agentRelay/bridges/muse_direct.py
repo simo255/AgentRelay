@@ -222,6 +222,10 @@ class MuseDirect:
                 reply = json.loads(await proc.stdout.readline())
             if reply.get("ready") or reply.get("ack"):
                 continue
+            if isinstance(reply.get("delta"), str):
+                if reply["delta"]:
+                    await self.router.append_stream(task.id, reply["delta"])
+                continue
             if "progress" not in reply:
                 return await self._complete(reply, proc)
             self.activity = reply["progress"]
