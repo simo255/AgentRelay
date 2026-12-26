@@ -221,27 +221,31 @@ def create_mcp_server(
             and item["task"]["to_agent"] in BOT_ID_SETTINGS and not item["task"]["notify_origin"]
             and item["task"]["status"] in {"queued", "dispatched", "in_progress"}
         ]
+        id_set = set(ids)
+        steered: list[tuple[str, str]] = []
         for item in items:
             task = item["task"]
-            if task["id"] in ids:
+            if task["id"] in id_set:
                 item["progress_required"] = PROGRESS_RULE
                 item["to_send_files"] = FILE_RULE
             if (
-                task["id"] in ids and task["from_agent"] in OTHER_APPS
+                task["id"] in id_set and task["from_agent"] in OTHER_APPS
                 and is_teammate(task["instructions"])
             ):
                 item["reply_required"] = submit_route(
                     task["id"], task["to_agent"], task["from_agent"]
                 )
-            elif task["id"] in ids and (ctx := roster.context(task["id"])):
+            elif task["id"] in id_set and (ctx := roster.context(task["id"])):
                 item["mausbot"] = ctx
                 if ctx["scope"] == "group":
                     item["mausbot"]["history_tool"] = "group_history"
                 item["reply_required"] = reply_route(
                     ctx["scope"], task["to_agent"], task["from_agent"]
                 )
-            if task["id"] in ids and "[User update]" in task["instructions"]:
-                await router.repository.mark_listed(task["id"], task["instructions"])
+            if task["id"] in id_set and "[User update]" in task["instructions"]:
+                steered.append((task["id"], task["instructions"]))
+        if steered:
+            await router.repository.mark_listed_batch(steered)
         if ids:
             await router.repository.log_event(
                 event_type="mcp_listed", source_agent=items[0]["task"]["to_agent"],

@@ -5,6 +5,7 @@ import hashlib
 from urllib.parse import parse_qs, urlparse
 
 import httpx
+from sqlalchemy import event
 
 
 async def test_task_mcp_tools(app_instance) -> None:
@@ -322,6 +323,7 @@ async def test_oauth_persistence_and_unknown_client_reconnect(
     assert reloaded.verify_bearer_token(access_token) is True
 
 
+
 async def test_mcp_body_size_limit_end_to_end(test_settings) -> None:
     from agentRelay.main import create_app
 
@@ -475,4 +477,78 @@ async def test_mcp_events_middleware_body_limit_edge_cases(tmp_path) -> None:
     assert status == 413
     assert payload["error"] == "payload_too_large"
     assert downstream_calls == 1
+
+async def test_task_list_batches_mark_listed_and_preserves_concurrent_steer(app_instance) -> None:
+    repo = app_instance.state.repository
+    bundle = app_instance.state.mcp_bundle
+    sync_engine = app_instance.state.engine.sync_engine
+    await app_instance.state.router.close()
+
+    t1 = await repo.create_task("mausbot", "dots", "t1", "first", notify_origin=False)
+    t2 = await repo.create_task("mausbot", "dots", "t2", "second", notify_origin=False)
+    t3 = await repo.create_task("mausbot", "dots", "t3", "third", notify_origin=False)
+    assert await repo.steer(t1.id, "correction 1")
+    assert await repo.steer(t2.id, "correction 2")
+    assert await repo.steer(t3.id, "correction 3")
+
+    # Listing all three steered tasks executes only a single UPDATE statement.
+    statements: list[str] = []
+
+    def record(_conn, _cursor, statement, _params, _context, _executemany):
+        statements.append(statement)
+
+    event.listen(sync_engine, "before_cursor_execute", record)
+    try:
+        listed = await bundle.task_list(agent_id="dots")
+    finally:
+        event.remove(sync_engine, "before_cursor_execute", record)
+
+    assert len(listed) == 3
+    updates = [s for s in statements if s.lstrip().upper().startswith("UPDATE")]
+    assert len(updates) == 1
+    assert not await repo.needs_reread(t1.id)
+    assert not await repo.needs_reread(t2.id)
+    assert not await repo.needs_reread(t3.id)
+
+    # Concurrent steer after snapshot: mark_listed_batch clears only tasks matching snapshot.
+    assert await repo.steer(t1.id, "follow-up A")
+    assert await repo.steer(t2.id, "follow-up B")
+    snap_t1 = await repo.get_task(t1.id)
+    snap_t2 = await repo.get_task(t2.id)
+    assert snap_t1 is not None and snap_t2 is not None
+
+    # t2 receives another correction after the snapshot was taken.
+    assert await repo.steer(t2.id, "follow-up B2")
+
+    batch_statements: list[str] = []
+
+    def record_batch(_conn, _cursor, statement, _params, _context, _executemany):
+        batch_statements.append(statement)
+
+    event.listen(sync_engine, "before_cursor_execute", record_batch)
+    try:
+        await repo.mark_listed_batch(
+            [(snap_t1.id, snap_t1.instructions), (snap_t2.id, snap_t2.instructions)]
+        )
+    finally:
+        event.remove(sync_engine, "before_cursor_execute", record_batch)
+
+    assert len(batch_statements) == 1
+    assert batch_statements[0].lstrip().upper().startswith("UPDATE")
+    assert not await repo.needs_reread(t1.id)
+    assert await repo.needs_reread(t2.id)
+
+    # Empty batch executes 0 statements.
+    empty_statements: list[str] = []
+
+    def record_empty(_conn, _cursor, statement, _params, _context, _executemany):
+        empty_statements.append(statement)
+
+    event.listen(sync_engine, "before_cursor_execute", record_empty)
+    try:
+        await repo.mark_listed_batch([])
+    finally:
+        event.remove(sync_engine, "before_cursor_execute", record_empty)
+    assert empty_statements == []
+
 

@@ -304,10 +304,19 @@ class AgentRouter:
             elif last:
                 logger.warning("Gave up waking the agent for task %s", task_id)
 
-    async def _watch_reply(self, task: TaskRead) -> None:
-        bridge = self.bridges.get(task.to_agent)
-        if bridge and bridge.can_remind and task.status in {"queued", "dispatched", "in_progress"}:
-            await self._plan(task.id, "reply", self.reply_windows[0])
+    async def _watch_replies(self, tasks: list[TaskRead]) -> None:
+        task_ids = [
+            task.id
+            for task in tasks
+            if (bridge := self.bridges.get(task.to_agent))
+            and bridge.can_remind
+            and task.status in {"queued", "dispatched", "in_progress"}
+        ]
+        if not task_ids:
+            return
+        due_at = utc_now() + timedelta(seconds=self.reply_windows[0])
+        if await self.repository.add_deliveries(task_ids, "reply", due_at):
+            self._planned.set()
 
     async def _remind(self, row: Delivery) -> None:
         """Remind an agent that read a message and went silent, then close the message."""
@@ -409,8 +418,7 @@ class AgentRouter:
         else:
             tasks = await self.repository.list_tasks(agent_id=agent_id, status=status)
             await self.repository.drop_deliveries("wake", [task.id for task in tasks])
-            for task in tasks:
-                await self._watch_reply(task)
+            await self._watch_replies(tasks)
         return [{"task": task.model_dump(mode="json")} for task in tasks]
 
     async def steer_task(self, task_id: str, text: str) -> bool:
