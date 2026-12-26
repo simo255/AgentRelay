@@ -36,7 +36,7 @@ from agentRelay.files import (
     file_link,
     named,
 )
-from agentRelay.mcp_server.events import MCPEventManager
+from agentRelay.mcp_server.events import MCPEventManager, redact_webhook_url
 
 logger = logging.getLogger(__name__)
 
@@ -654,7 +654,7 @@ class MCPEventsMiddleware:
                 event_name,
                 arguments,
                 delivery.get("mode"),
-                url,
+                redact_webhook_url(url),
             )
             try:
                 sub = await self.event_manager.subscribe_webhook(

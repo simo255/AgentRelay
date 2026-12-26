@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import json
 import socket
 
 import httpx
@@ -13,7 +14,11 @@ import pytest
 from agentRelay.auth import AuthenticatedPrincipal
 from agentRelay.bridges.base import BaseAgentBridge
 from agentRelay.core.schemas import DispatchResult, TaskRead
-from agentRelay.mcp_server.events import validate_webhook_url
+from agentRelay.mcp_server.events import (
+    MCPEventManager,
+    redact_webhook_url,
+    validate_webhook_url,
+)
 
 
 async def test_ui_and_docs_fail_closed_when_unauthenticated(client: httpx.AsyncClient) -> None:
@@ -268,3 +273,142 @@ async def test_unknown_oauth_client_must_choose_an_agent(client, app_instance) -
     })
     principal = app_instance.state.auth_manager.authenticate_bearer(token.json()["access_token"])
     assert principal.agent_id == "muse" and not principal.is_admin
+
+
+@pytest.mark.parametrize(
+    ("raw_url", "expected"),
+    [
+        (
+            "https://localhost/callbacks/SECRET_MARKER_123?token=QUERY_MARKER_456#frag",
+            "https://localhost",
+        ),
+        ("https://example.com:443/callbacks/secret?a=1", "https://example.com"),
+        ("http://example.com:80/callbacks/secret", "http://example.com"),
+        ("https://example.com:8443/callbacks/secret?a=1", "https://example.com:8443"),
+        ("http://127.0.0.1:8800/hooks/id/secret", "http://127.0.0.1:8800"),
+        ("https://user:pass@example.com/callbacks/secret", "https://example.com"),
+        ("https://[2001:db8::1]/callbacks/secret?a=1", "https://[2001:db8::1]"),
+        ("https://[2001:db8::1]:8443/callbacks/secret", "https://[2001:db8::1]:8443"),
+        ("https://[::1]:443/callbacks/secret", "https://[::1]"),
+        ("HTTPS://Example.COM/Secret", "https://example.com"),
+        ("", "<invalid-url>"),
+        ("not-a-url", "<invalid-url>"),
+        ("/relative/path/secret", "<invalid-url>"),
+        ("https:///missing-host/secret", "<invalid-url>"),
+        ("https://example.com:notaport/secret", "<invalid-url>"),
+        ("https://[::1/malformed", "<invalid-url>"),
+    ],
+)
+def test_redact_webhook_url_edge_cases(raw_url: str, expected: str) -> None:
+    assert redact_webhook_url(raw_url) == expected
+
+
+async def test_mcp_events_subscribe_logs_redacted_webhook_url(
+    client: httpx.AsyncClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    headers = {"Authorization": "Bearer test-secret-token"}
+    with caplog.at_level("INFO", logger="agentRelay.mcp_server.server"):
+        resp = await client.post(
+            "/mcp",
+            headers=headers,
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "events/subscribe",
+                "params": {
+                    "name": "task.assigned",
+                    "arguments": {"to_agent": "dots"},
+                    "delivery": {
+                        "mode": "webhook",
+                        "url": "https://localhost/callbacks/SECRET_MARKER_123?token=QUERY_MARKER_456#FRAG_MARKER",
+                        "secret": "whsec_inert_test_secret_value",
+                    },
+                },
+            },
+        )
+        assert resp.status_code == 200
+        assert "error" in resp.json()
+
+        resp_creds = await client.post(
+            "/mcp",
+            headers=headers,
+            json={
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "events/subscribe",
+                "params": {
+                    "name": "task.assigned",
+                    "arguments": {"to_agent": "dots"},
+                    "delivery": {
+                        "mode": "webhook",
+                        "url": "https://alice:superpass@localhost:8443/callbacks/SECRET_MARKER_789",
+                        "secret": "whsec_inert_test_secret_value",
+                    },
+                },
+            },
+        )
+        assert resp_creds.status_code == 200
+
+    assert "MCP RPC method=events/subscribe" in caplog.text
+    assert "url=https://localhost" in caplog.text
+    assert "url=https://localhost:8443" in caplog.text
+    for leaked in (
+        "SECRET_MARKER_123",
+        "QUERY_MARKER_456",
+        "FRAG_MARKER",
+        "SECRET_MARKER_789",
+        "alice",
+        "superpass",
+    ):
+        assert leaked not in caplog.text
+
+
+async def test_httpx_webhook_logs_redact_non_hooks_callback_paths(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Ensure mausbot_bridge's httpx log filter is registered.
+    import agentRelay.bridges.mausbot_bridge  # noqa: F401
+
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, **kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("104.18.32.47", 443))
+        ],
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        if body.get("type") == "verification":
+            return httpx.Response(200, json={"challenge": body["challenge"]})
+        return httpx.Response(200, json={"ok": True})
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw),
+    )
+
+    manager = MCPEventManager()
+    callback_url = (
+        "https://callbacks.example.com/webhooks/SECRET_MARKER_123?token=QUERY_MARKER_456"
+    )
+    with caplog.at_level("INFO", logger="httpx"):
+        await manager.subscribe_webhook(
+            event_name="task.assigned",
+            arguments={"to_agent": "dots"},
+            url=callback_url,
+            secret="whsec_dGVzdHNlY3JldA==",
+        )
+        delivered = await manager.emit_task_event(
+            agent_id="dots",
+            task_id="11111111-1111-1111-1111-111111111111",
+            title="Test",
+            instructions="Check redaction",
+        )
+
+    assert delivered is True
+    assert "https://callbacks.example.com/***" in caplog.text
+    assert "SECRET_MARKER_123" not in caplog.text
+    assert "QUERY_MARKER_456" not in caplog.text
