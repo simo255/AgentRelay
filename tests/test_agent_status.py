@@ -112,8 +112,12 @@ async def test_only_the_agent_itself_counts_as_active(client, sender, token, sta
 
 
 async def test_dashboard_message_does_not_make_the_sender_active(client):
-    sent = await client.post("/ui/dispatch", auth=UI, data={
-        "from_agent": "dots", "to_agent": "duet", "title": "T", "instructions": "I"})
+    sent = await client.post(
+        "/ui/dispatch",
+        auth=UI,
+        headers={"Sec-Fetch-Site": "same-origin"},
+        data={"from_agent": "dots", "to_agent": "duet", "title": "T", "instructions": "I"},
+    )
     assert sent.status_code == 200
     assert await _status(client, "dots") == "disconnected"
 

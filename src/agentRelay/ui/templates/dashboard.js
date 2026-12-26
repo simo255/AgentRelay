@@ -39,7 +39,9 @@ function show() {
 }
 
 async function request(url, options = {}) {
-  const response = await fetch(url, {...options, signal: AbortSignal.timeout(15000)})
+  const headers = new Headers(options.headers)
+  headers.set('X-Requested-With', 'fetch')
+  const response = await fetch(url, {...options, headers, signal: AbortSignal.timeout(15000)})
   if (response.ok) return response
   throw new Error({401: 'Your session expired. Reload the page and sign in again.',
     404: 'This exchange no longer exists.', 409: 'This message is still open. Stop it first.', 400: 'Check both agents and the message.'}[response.status] ||
