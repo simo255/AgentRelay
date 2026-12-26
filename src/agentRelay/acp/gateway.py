@@ -46,6 +46,23 @@ def _thread_key(session: ACPSession) -> str:
     return key
 
 
+def _available_commands(target_agent: str) -> list[dict[str, Any]]:
+    commands: list[dict[str, Any]] = [
+        {"name": "status", "description": "Show agent status and quota"}
+    ]
+    if target_agent == "dots":
+        commands.insert(
+            0,
+            {"name": "steer", "description": "Update this turn", "input": {"hint": "Correction"}},
+        )
+    elif target_agent == "gemini":
+        commands.insert(
+            0,
+            {"name": "new", "description": "Start a new Gemini conversation"},
+        )
+    return commands
+
+
 def _config_options(current_target: str, locked: bool = False) -> list[dict[str, Any]]:
     return [
         {
@@ -141,6 +158,78 @@ class ACPGateway:
                 },
             }
         )
+
+    async def _emit_usage_update(self, session_id: str, percent: int) -> None:
+        await self._send(
+            {
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": session_id,
+                    "update": {
+                        "sessionUpdate": "usage_update",
+                        "used": max(0, min(100, int(percent))),
+                        "size": 100,
+                    },
+                },
+            }
+        )
+
+    async def _push_muse_usage(self, client: httpx.AsyncClient, sid: str) -> None:
+        try:
+            resp = await client.get(
+                f"{self.base_url}/api/agents/muse/status",
+                headers=self._headers(),
+                timeout=3.0,
+            )
+            if resp.status_code != 200:
+                return
+            quota = resp.json().get("quota")
+            if isinstance(quota, dict) and isinstance(quota.get("percent"), int):
+                await self._emit_usage_update(sid, quota["percent"])
+        except Exception:
+            pass
+
+    async def _status(
+        self, client: httpx.AsyncClient, session: ACPSession, req_id: Any
+    ) -> None:
+        sid = session.session_id
+        try:
+            resp = await client.get(
+                f"{self.base_url}/api/agents/{session.target_agent}/status",
+                headers=self._headers(),
+                timeout=10.0,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+        except Exception as exc:
+            logger.warning("Status check failed for %s: %s", session.target_agent, exc)
+            await self._emit_text_chunk(sid, "⚠️ Could not reach AgentRelay to check status.")
+            await self._reply(req_id, {"stopReason": "end_turn"})
+            return
+
+        status = str(data.get("status") or "unknown")
+        icons = {"active": "🟢", "ready": "🟢", "asleep": "🟡", "disconnected": "🔴"}
+        icon = icons.get(status, "⚪")
+        display_name = str(data.get("display_name") or session.target_agent)
+        lines = [
+            f"**{display_name}** — {icon} {status.capitalize()}",
+            f"- Pending tasks: {int(data.get('pending_tasks') or 0)}",
+        ]
+        quota = data.get("quota")
+        if isinstance(quota, dict):
+            if isinstance(quota.get("percent"), int):
+                await self._emit_usage_update(sid, quota["percent"])
+            if quota.get("text"):
+                lines.append(f"- Quota: {quota['text']}")
+        if data.get("issue_title"):
+            lines.append(f"- ⚠️ {data['issue_title']}")
+        if session.target_agent == "gemini" and session.thread_generation > 0:
+            lines.append(f"- Conversation: #{session.thread_generation + 1} (reset via /new)")
+        if data.get("version"):
+            lines.append(f"- AgentRelay: `{data['version']}`")
+        await self._emit_text_chunk(sid, "\n".join(lines))
+        await self._reply(req_id, {"stopReason": "end_turn"})
 
     async def _post_when_up(
         self, client: httpx.AsyncClient, sid: str, path: str, **options: Any
@@ -406,25 +495,13 @@ class ACPGateway:
                 # A normal chat remains usable when native tools are unavailable.
                 await self._post_when_up(client, sid, f"/api/tasks/{task_id}/dispatch")
 
-            if session.target_agent == "dots":
-                await self._send({
-                    "jsonrpc": "2.0", "method": "session/update",
-                    "params": {"sessionId": session.session_id, "update": {
-                        "sessionUpdate": "available_commands_update",
-                        "availableCommands": [{"name": "steer", "description": "Update this turn",
-                                               "input": {"hint": "Correction"}}],
-                    }},
-                })
-            elif session.target_agent == "gemini":
-                await self._send({
-                    "jsonrpc": "2.0", "method": "session/update",
-                    "params": {"sessionId": session.session_id, "update": {
-                        "sessionUpdate": "available_commands_update",
-                        "availableCommands": [
-                            {"name": "new", "description": "Start a new Gemini conversation"}
-                        ],
-                    }},
-                })
+            await self._send({
+                "jsonrpc": "2.0", "method": "session/update",
+                "params": {"sessionId": session.session_id, "update": {
+                    "sessionUpdate": "available_commands_update",
+                    "availableCommands": _available_commands(session.target_agent),
+                }},
+            })
             progress = asyncio.create_task(
                 self._progress(client, session.session_id, task_id, session.target_agent)
             )
@@ -458,6 +535,8 @@ class ACPGateway:
 
             status = completed.get("status")
             if status == "completed":
+                if session.target_agent == "muse":
+                    await self._push_muse_usage(client, session.session_id)
                 answer = str(completed.get("result") or "")
                 session.append_turn(user_text, answer)
                 await self._emit_text_chunk(session.session_id, answer)
@@ -640,11 +719,15 @@ class ACPGateway:
             if req_id is not None:
                 self._processed_requests.add(dedup_key)
 
-            if session.target_agent == "dots" and user_text.split(maxsplit=1)[0] == "/steer":
+            parts = user_text.split(maxsplit=1) if user_text else []
+            if parts and parts[0] == "/status":
+                await self._status(client, session, req_id)
+                return
+
+            if session.target_agent == "dots" and parts and parts[0] == "/steer":
                 await self._steer(client, session, req_id, user_text[6:].strip())
                 return
 
-            parts = user_text.split(maxsplit=1) if user_text else []
             if session.target_agent == "gemini" and parts and parts[0] == "/new":
                 if session_id in self._inflight_prompts:
                     await self._emit_text_chunk(

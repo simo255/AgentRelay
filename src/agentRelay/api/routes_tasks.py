@@ -6,10 +6,14 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from agentRelay import __version__
 from agentRelay.auth import AuthenticatedPrincipal, require_api_auth, require_api_principal
+from agentRelay.core.agents import normalize_agent
 from agentRelay.core.router import CHAT_TIMEOUT, AgentRouter
 from agentRelay.core.schemas import DispatchResult, HubStatusRead, TaskCreate, TaskRead, TaskSubmit
 from agentRelay.files import TOO_LARGE, file_link, named, read_limited, safe_name
+from agentRelay.ui.monitor import agent_issue, agent_status, quota_text
+from agentRelay.ui.problems import PROBLEMS
 
 router = APIRouter(prefix="/api", tags=["tasks"], dependencies=[Depends(require_api_auth)])
 
@@ -48,6 +52,53 @@ async def _sent_task(
 @router.get("/status", response_model=HubStatusRead)
 async def get_status(agent_router: AgentRouter = Depends(_get_router)) -> HubStatusRead:
     return await agent_router.get_hub_status()
+
+
+@router.get("/agents/{agent_id}/status")
+async def get_agent_status(
+    agent_id: str,
+    request: Request,
+    agent_router: AgentRouter = Depends(_get_router),
+) -> dict[str, Any]:
+    """Return status, issue, pending count, and Muse quota snapshot for one agent."""
+    try:
+        canonical = normalize_agent(agent_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Agent not found") from exc
+    agent = await agent_router.repository.get_agent(canonical)
+    if agent is None:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    state = request.app.state
+    pending = (await agent_router.repository.count_pending_tasks_by_agent()).get(canonical, 0)
+    status = agent_status(agent, state)
+    issue = agent_issue(
+        canonical, state, has_traffic=pending > 0 or agent.last_seen_at is not None
+    )
+    problem = PROBLEMS.get(issue) if issue else None
+    quota_payload: dict[str, Any] | None = None
+    if canonical == "muse":
+        muse = state.bridges["muse"]
+        if muse.quota is None:
+            muse.refresh_quota_soon()
+        if muse.quota is not None:
+            quota_payload = {
+                "percent": muse.quota["percent"],
+                "plan": muse.quota.get("plan"),
+                "reset": muse.quota.get("reset"),
+                "status": muse.quota.get("status"),
+                "topup_label": muse.quota.get("topup_label"),
+                "text": quota_text(muse.quota),
+            }
+    return {
+        "agent_id": agent.id,
+        "display_name": agent.display_name,
+        "status": status,
+        "pending_tasks": pending,
+        "issue": issue,
+        "issue_title": problem.title if problem else None,
+        "quota": quota_payload,
+        "version": __version__,
+    }
 
 
 @router.get("/tasks", response_model=list[TaskRead])
