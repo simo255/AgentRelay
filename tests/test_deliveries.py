@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from sqlalchemy import event
 
 from agentRelay.auth import AuthenticatedPrincipal
 from agentRelay.bridges import muse_direct
@@ -227,3 +228,92 @@ async def test_cancelled_gemini_request_keeps_its_turn(app_instance):
     release.set()
     assert (await _closed(repo, second.id)).status == "completed"
     assert peak == 1 and not direct.slot.locked()
+
+
+async def test_list_tasks_for_dots_batches_deliveries_in_three_queries(app_instance):
+    router = app_instance.state.router
+    repo = app_instance.state.repository
+    sync_engine = app_instance.state.engine.sync_engine
+    await router.close()
+
+    # Empty listing should skip both drop_deliveries and add_deliveries (0 write statements).
+    empty_queries: list[str] = []
+
+    def record_empty(_conn, _cursor, statement, _params, _context, _executemany):
+        empty_queries.append(statement)
+
+    event.listen(sync_engine, "before_cursor_execute", record_empty)
+    try:
+        assert await router.list_tasks_for_agent("dots") == []
+    finally:
+        event.remove(sync_engine, "before_cursor_execute", record_empty)
+    assert len(empty_queries) == 1
+    assert empty_queries[0].lstrip().upper().startswith("SELECT")
+
+    # Create 25 pending Dots tasks.
+    created_ids = []
+    for i in range(25):
+        task = await repo.create_task("mausbot", "dots", f"t{i}", f"body {i}", notify_origin=False)
+        created_ids.append(task.id)
+
+    # First poll: 1 SELECT + 1 DELETE (drop_deliveries) + 1 INSERT (add_deliveries) = 3 statements.
+    first_queries: list[str] = []
+
+    def record_first(_conn, _cursor, statement, _params, _context, _executemany):
+        first_queries.append(statement)
+
+    router._planned.clear()
+    event.listen(sync_engine, "before_cursor_execute", record_first)
+    try:
+        listed = await router.list_tasks_for_agent("dots")
+    finally:
+        event.remove(sync_engine, "before_cursor_execute", record_first)
+
+    assert len(listed) == 25
+    assert len(first_queries) <= 3
+    assert router._planned.is_set()
+    deliveries = await repo.deliveries("reply")
+    assert {d.task_id for d in deliveries} == set(created_ids)
+
+    # Second poll: all 25 reply deliveries already exist; still <= 3 statements and _planned unset.
+    second_queries: list[str] = []
+
+    def record_second(_conn, _cursor, statement, _params, _context, _executemany):
+        second_queries.append(statement)
+
+    router._planned.clear()
+    event.listen(sync_engine, "before_cursor_execute", record_second)
+    try:
+        listed_again = await router.list_tasks_for_agent("dots")
+    finally:
+        event.remove(sync_engine, "before_cursor_execute", record_second)
+
+    assert len(listed_again) == 25
+    assert len(second_queries) <= 3
+    assert not router._planned.is_set()
+
+
+async def test_add_deliveries_and_drop_deliveries_empty_and_duplicate_guards(app_instance):
+    repo = app_instance.state.repository
+    sync_engine = app_instance.state.engine.sync_engine
+    await app_instance.state.router.close()
+
+    queries: list[str] = []
+
+    def record(_conn, _cursor, statement, _params, _context, _executemany):
+        queries.append(statement)
+
+    event.listen(sync_engine, "before_cursor_execute", record)
+    try:
+        assert await repo.add_deliveries([], "reply") == 0
+        await repo.drop_deliveries("wake", [])
+    finally:
+        event.remove(sync_engine, "before_cursor_execute", record)
+    assert queries == []
+
+    t1 = await repo.create_task("mausbot", "dots", "t1", "body 1")
+    t2 = await repo.create_task("mausbot", "dots", "t2", "body 2")
+    assert await repo.add_deliveries([t1.id, t1.id], "reply") == 1
+    assert await repo.add_deliveries([t1.id, t2.id], "reply") == 1
+    assert await repo.add_deliveries([t1.id, t2.id], "reply") == 0
+

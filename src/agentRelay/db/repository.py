@@ -5,7 +5,8 @@ from datetime import datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -216,6 +217,27 @@ class AgentRelayRepository:
             )
             await session.commit()
 
+    async def mark_listed_batch(self, items: Collection[tuple[str, str]]) -> None:
+        # Never acknowledge a correction that arrived after this list snapshot.
+        pairs = list(items)
+        if not pairs:
+            return
+        async with self._session_factory() as session:
+            await session.execute(
+                update(Task)
+                .where(
+                    Task.steer_unread.is_(True),
+                    or_(
+                        *(
+                            and_(Task.id == task_id, Task.instructions == instructions)
+                            for task_id, instructions in pairs
+                        )
+                    ),
+                )
+                .values(steer_unread=False)
+            )
+            await session.commit()
+
     async def needs_reread(self, task_id: str) -> bool:
         async with self._session_factory() as session:
             return bool(await session.scalar(
@@ -290,6 +312,34 @@ class AgentRelayRepository:
                 return False
             return True
 
+    async def add_deliveries(
+        self, task_ids: Collection[str], kind: str, due_at: datetime | None = None
+    ) -> int:
+        """Batch-insert delivery steps, ignoring already-planned (task_id, kind) rows."""
+        unique_ids = list(dict.fromkeys(task_ids))
+        if not unique_ids:
+            return 0
+        stmt = (
+            sqlite_insert(Delivery)
+            .values(
+                [
+                    {
+                        "task_id": task_id,
+                        "kind": kind,
+                        "attempt": 0,
+                        "due_at": due_at,
+                        "data_json": {},
+                    }
+                    for task_id in unique_ids
+                ]
+            )
+            .on_conflict_do_nothing(index_elements=["task_id", "kind"])
+        )
+        async with self._session_factory() as session:
+            res = await session.execute(stmt)
+            await session.commit()
+            return res.rowcount or 0
+
     async def deliveries(
         self, kind: str | None = None, *, task_id: str | None = None,
         due_before: datetime | None = None,
@@ -339,10 +389,13 @@ class AgentRelayRepository:
                 Delivery.task_id == task_id, Delivery.kind == "worker").values(data_json=data))
             await session.commit()
 
-    async def drop_deliveries(self, kind: str, task_ids: list[str]) -> None:
+    async def drop_deliveries(self, kind: str, task_ids: Collection[str]) -> None:
+        ids = list(task_ids)
+        if not ids:
+            return
         async with self._session_factory() as session:
             await session.execute(delete(Delivery).where(
-                Delivery.kind == kind, Delivery.task_id.in_(task_ids)))
+                Delivery.kind == kind, Delivery.task_id.in_(ids)))
             await session.commit()
 
     async def count_pending_tasks_by_agent(self) -> dict[str, int]:
