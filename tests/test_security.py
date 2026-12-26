@@ -1185,4 +1185,3 @@ def test_resolve_base_url_syntax_and_allowlist_edge_cases() -> None:
         )
         == fallback
     )
-

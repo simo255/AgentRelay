@@ -318,4 +318,3 @@ async def test_add_deliveries_and_drop_deliveries_empty_and_duplicate_guards(app
     assert await repo.add_deliveries([t1.id, t1.id], "reply") == 1
     assert await repo.add_deliveries([t1.id, t2.id], "reply") == 1
     assert await repo.add_deliveries([t1.id, t2.id], "reply") == 0
-

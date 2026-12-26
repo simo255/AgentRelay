@@ -522,4 +522,3 @@ async def test_follow_up_computed_in_sql_and_scoped_active_events(panel, app_ins
     html = await panel()
     assert "Result from other bots" in html
     assert "Internal title" not in html
-

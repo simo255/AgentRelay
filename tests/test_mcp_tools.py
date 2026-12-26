@@ -550,5 +550,3 @@ async def test_task_list_batches_mark_listed_and_preserves_concurrent_steer(app_
     finally:
         event.remove(sync_engine, "before_cursor_execute", record_empty)
     assert empty_statements == []
-
-

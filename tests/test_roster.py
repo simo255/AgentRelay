@@ -375,4 +375,3 @@ async def test_task_ops_do_not_stall_during_execute_ipc(pair):
             await asyncio.wait_for(inflight, timeout=1.0)
         assert str(exc_info.value) == expected_msg
         assert await asyncio.wait_for(r.read(), timeout=1.0) == b""
-
