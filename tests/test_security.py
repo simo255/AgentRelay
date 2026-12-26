@@ -140,9 +140,13 @@ def test_ssrf_webhook_url_validation(monkeypatch) -> None:
         "file:///etc/passwd",
         "https://127.0.0.1/hook",
         "https://10.0.0.5/hook",
+        "https://100.64.0.1/hook",
         "https://172.16.0.1/hook",
         "https://192.168.1.10/hook",
         "https://169.254.169.254/latest/meta-data/",
+        "https://[::1]/hook",
+        "https://[::ffff:127.0.0.1]/hook",
+        "https://[::ffff:100.64.0.1]/hook",
         "https://localhost/hook",
         "https://metadata.internal/hook",
     ]:
@@ -160,7 +164,18 @@ def test_ssrf_webhook_url_validation(monkeypatch) -> None:
     with pytest.raises(ValueError, match="forbidden internal IP"):
         validate_webhook_url("https://rebind.example.com/hook")
 
-    # Public IP passes
+    # Hostname resolving to CGNAT IP via DNS must be rejected
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, **kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("100.64.0.1", 443))
+        ],
+    )
+    with pytest.raises(ValueError, match="forbidden internal IP"):
+        validate_webhook_url("https://cgnat.example.com/hook")
+
+    # Public IP passes and returns parsed URL alongside pinned IP
     monkeypatch.setattr(
         socket,
         "getaddrinfo",
@@ -168,7 +183,159 @@ def test_ssrf_webhook_url_validation(monkeypatch) -> None:
             (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("104.18.32.47", 443))
         ],
     )
-    validate_webhook_url("https://connectors.api.openai.com/webhook/mcp-events/abc")
+    target, pinned_ip = validate_webhook_url(
+        "https://connectors.api.openai.com/webhook/mcp-events/abc"
+    )
+    assert target.host == "connectors.api.openai.com"
+    assert pinned_ip == "104.18.32.47"
+
+
+async def test_mcp_webhook_cgnat_pinning_trust_env_and_dns_rebind(
+    client: httpx.AsyncClient, monkeypatch
+) -> None:
+    import json
+
+    from agentRelay.mcp_server import events as events_module
+
+    dns_state: dict[str, tuple[int, str]] = {
+        "rebind.example": (socket.AF_INET, "93.184.216.34"),
+        "stable.example": (socket.AF_INET6, "2606:4700:4700::1111"),
+    }
+
+    def fake_getaddrinfo(host, port, **kwargs):
+        family, ip = dns_state[host]
+        return [(family, socket.SOCK_STREAM, 6, "", (ip, port))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+
+    client_init_kwargs: list[dict] = []
+    outbound_requests: list[httpx.Request] = []
+
+    def mock_handler(request: httpx.Request) -> httpx.Response:
+        outbound_requests.append(request)
+        body = json.loads(request.content.decode("utf-8"))
+        if body.get("type") == "verification":
+            return httpx.Response(200, json={"challenge": body["challenge"]})
+        return httpx.Response(200, json={"ok": True})
+
+    real_async_client = httpx.AsyncClient
+
+    def recording_async_client(*args, **kwargs):
+        client_init_kwargs.append(kwargs)
+        kwargs["transport"] = httpx.MockTransport(mock_handler)
+        return real_async_client(*args, **kwargs)
+
+    monkeypatch.setattr(events_module.httpx, "AsyncClient", recording_async_client)
+
+    dots_hdr = {"Authorization": "Bearer dots-only-token"}
+    admin_hdr = {"Authorization": "Bearer test-secret-token"}
+
+    # 1. CGNAT 100.64.0.1 must be rejected before any outbound POST
+    cgnat_resp = await client.post(
+        "/mcp",
+        headers=dots_hdr,
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "events/subscribe",
+            "params": {
+                "name": "task.assigned",
+                "arguments": {"to_agent": "dots"},
+                "delivery": {
+                    "mode": "webhook",
+                    "url": "https://100.64.0.1/hook",
+                    "secret": "whsec_dGVzdHNlY3JldA==",
+                },
+            },
+        },
+    )
+    assert cgnat_resp.status_code == 200
+    assert "error" in cgnat_resp.json()
+    assert outbound_requests == []
+
+    # 2. Public IPv4 subscribe must pin 93.184.216.34, preserve Host/SNI, and set trust_env=False
+    sub_ipv4 = await client.post(
+        "/mcp",
+        headers=dots_hdr,
+        json={
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "events/subscribe",
+            "params": {
+                "name": "task.assigned",
+                "arguments": {"to_agent": "dots"},
+                "delivery": {
+                    "mode": "webhook",
+                    "url": "https://rebind.example:8443/hook",
+                    "secret": "whsec_dGVzdHNlY3JldA==",
+                },
+            },
+        },
+    )
+    assert sub_ipv4.status_code == 200
+    assert "result" in sub_ipv4.json()
+    assert len(outbound_requests) == 1
+    req4 = outbound_requests[0]
+    assert str(req4.url) == "https://93.184.216.34:8443/hook"
+    assert req4.headers["host"] == "rebind.example:8443"
+    assert req4.extensions["sni_hostname"] == "rebind.example"
+    assert client_init_kwargs[-1].get("trust_env") is False
+    assert client_init_kwargs[-1].get("follow_redirects") is False
+
+    # 3. Public IPv6 subscribe must bracket pinned IPv6 address and preserve Host/SNI
+    sub_ipv6 = await client.post(
+        "/mcp",
+        headers=dots_hdr,
+        json={
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "events/subscribe",
+            "params": {
+                "name": "task.assigned",
+                "arguments": {"to_agent": "dots"},
+                "delivery": {
+                    "mode": "webhook",
+                    "url": "https://stable.example/hook",
+                    "secret": "whsec_dGVzdHNlY3JldA==",
+                },
+            },
+        },
+    )
+    assert sub_ipv6.status_code == 200
+    assert "result" in sub_ipv6.json()
+    assert len(outbound_requests) == 2
+    req6 = outbound_requests[1]
+    assert str(req6.url) == "https://[2606:4700:4700::1111]/hook"
+    assert req6.headers["host"] == "stable.example"
+    assert req6.extensions["sni_hostname"] == "stable.example"
+    assert client_init_kwargs[-1].get("trust_env") is False
+
+    # 4. After rebind.example rebinds to 127.0.0.1, POST /api/tasks must block it
+    #    without breaking delivery to stable.example
+    outbound_requests.clear()
+    client_init_kwargs.clear()
+    dns_state["rebind.example"] = (socket.AF_INET, "127.0.0.1")
+
+    created = await client.post(
+        "/api/tasks",
+        headers=admin_hdr,
+        json={
+            "from_agent": "mausbot",
+            "to_agent": "dots",
+            "title": "Rebind check",
+            "instructions": "Verify rebound webhook is blocked",
+            "wake_target": True,
+        },
+    )
+    assert created.status_code == 201
+    assert len(outbound_requests) == 1
+    delivered_req = outbound_requests[0]
+    assert str(delivered_req.url) == "https://[2606:4700:4700::1111]/hook"
+    assert delivered_req.headers["host"] == "stable.example"
+    assert delivered_req.extensions["sni_hostname"] == "stable.example"
+    assert all(r.headers["host"] != "rebind.example:8443" for r in outbound_requests)
+    assert client_init_kwargs[-1].get("trust_env") is False
+    assert client_init_kwargs[-1].get("follow_redirects") is False
 
 
 async def test_concurrent_dispatch_and_double_submit_atomicity(app_instance) -> None:

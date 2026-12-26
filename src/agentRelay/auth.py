@@ -43,7 +43,6 @@ OAUTH_MAX_REDIRECT_URIS = 10
 OAUTH_MAX_REDIRECT_URI_LENGTH = 2048
 OAUTH_MAX_CLIENTS = 100
 OAUTH_UNAPPROVED_CLIENT_TTL_SEC = 3600.0  # 1 hour
-ALLOWED_REDIRECT_URI_PREFIXES = ("https://", "http://localhost", "http://127.0.0.1")
 
 
 class OAuthClientCapacityError(RuntimeError):
@@ -400,6 +399,7 @@ class AuthManager:
         existing = self.clients.get(client_id)
         if existing is not None:
             changed = not existing.approved
+            existing.approved = True
             if changed:
                 self._save_state()
             return existing

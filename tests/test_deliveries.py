@@ -35,7 +35,9 @@ def web(client, monkeypatch):
             return await real(self, url, **options)
         body = json.loads(options["content"])
         if "data" in body:
-            posts.append((url, body["data"]["instructions"]))
+            host = (options.get("headers") or {}).get("Host")
+            logical_url = str(httpx.URL(url).copy_with(host=host)) if host else str(url)
+            posts.append((logical_url, body["data"]["instructions"]))
         return httpx.Response(200, json={k: body[k] for k in body if k == "challenge"},
                               request=httpx.Request("POST", url))
 

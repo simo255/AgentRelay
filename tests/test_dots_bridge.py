@@ -201,8 +201,17 @@ async def test_mcp_events_subscribe_verify_deliver_and_unsubscribe(
 
 async def test_mcp_event_auto_prunes_404_subscription(tmp_path, monkeypatch) -> None:
     import base64
+    import socket
 
     from agentRelay.mcp_server.events import MCPEventSubscription
+
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, **kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("104.18.32.47", 443))
+        ],
+    )
 
     test_secret = f"whsec_{base64.b64encode(b'test-signing-key').decode('ascii')}"
     subs_file = tmp_path / "mcp_subscriptions.json"
@@ -254,8 +263,17 @@ async def test_mcp_event_auto_prunes_404_subscription(tmp_path, monkeypatch) -> 
 async def test_dots_reminders_use_new_signed_events_for_same_task(monkeypatch):
     import base64
     import json
+    import socket
 
     from agentRelay.mcp_server.events import MCPEventSubscription, sign_standard_webhook
+
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda host, port, **kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))
+        ],
+    )
 
     manager = MCPEventManager()
     secret = "whsec_" + base64.b64encode(b"signing-key").decode()
@@ -266,7 +284,7 @@ async def test_dots_reminders_use_new_signed_events_for_same_task(monkeypatch):
     task = _sample_task()
     ids = []
 
-    async def post(self, url, *, content, headers):
+    async def post(self, url, *, content, headers, extensions=None):
         body = json.loads(content)
         assert body["data"]["task_id"] == task.id
         assert headers["webhook-id"] == body["eventId"]
