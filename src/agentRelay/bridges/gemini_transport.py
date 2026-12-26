@@ -16,6 +16,8 @@ from typing import Any
 ORIGIN = "https://gemini.google.com"
 AGENT = f"{ORIGIN}/agent"
 ENDPOINT = f"{ORIGIN}/_/BardChatUi/graphql/schemas/GEMINI_WEB_GRAPHQL/executeSubscription"
+DEFAULT_UPLOAD_URL = "https://push.clients6.google.com/upload/"
+UPLOAD_TENANT = "bard-storage"
 MAX_BYTES = 4 * 1024 * 1024
 # Each step of a streamed reply repeats the text written so far, so a long one is large.
 MAX_STREAM_BYTES = 32 * 1024 * 1024
@@ -44,6 +46,9 @@ class Session:
     conversation: str = ""
     parent_request: str = ""
     parent_response: str = ""
+    upload_feed: str = ""
+    upload_pctx: str = ""
+    upload_url: str = ""
 
 
 @dataclass(frozen=True)
@@ -58,7 +63,84 @@ class Candidate:
     turn: str
 
 
-def payload(prompt: str, turn: str, session: Session) -> dict[str, Any]:
+def upload_blob(client: Any, session: Session, data: bytes, mime_type: str) -> str:
+    """Upload one attachment natively to Google's Scotty endpoint and return its blobId."""
+    if not session.upload_feed or not data:
+        raise Rejected("Gemini upload unavailable")
+    upload_url = session.upload_url or DEFAULT_UPLOAD_URL
+    mime = (mime_type or "application/octet-stream").split(";")[0].strip()
+    base_headers: dict[str, str] = {
+        "Origin": ORIGIN,
+        "Referer": AGENT,
+        "Push-ID": session.upload_feed,
+        "X-Tenant-Id": UPLOAD_TENANT,
+    }
+    if session.upload_pctx:
+        base_headers["X-Client-Pctx"] = session.upload_pctx
+
+    start_resp = client.post(
+        upload_url,
+        headers={
+            **base_headers,
+            "X-Goog-Upload-Command": "start",
+            "X-Goog-Upload-Protocol": "resumable",
+            "X-Goog-Upload-Header-Content-Length": str(len(data)),
+            "X-Goog-Upload-Header-Content-Type": mime,
+        },
+        follow_redirects=False,
+        timeout=20,
+    )
+    if start_resp.status_code != 200:
+        raise Rejected("file upload failed")
+    target = (
+        start_resp.headers.get("x-goog-upload-url")
+        or start_resp.headers.get("location")
+        or upload_url
+    )
+
+    final_resp = client.post(
+        target,
+        headers={
+            **base_headers,
+            "X-Goog-Upload-Command": "upload, finalize",
+            "X-Goog-Upload-Offset": "0",
+            "Content-Type": mime,
+        },
+        content=data,
+        follow_redirects=False,
+        timeout=60,
+    )
+    if final_resp.status_code != 200:
+        raise Rejected("file upload failed")
+
+    blob_id = (
+        final_resp.headers.get("x-goog-upload-header-blob-id")
+        or final_resp.headers.get("x-goog-upload-blob-id")
+        or final_resp.headers.get("x-goog-upload-id")
+    )
+    if not blob_id:
+        text = final_resp.text.strip()
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, dict):
+                for key in ("blobId", "scottyBlobId", "blob_ref", "blobRef", "id"):
+                    val = parsed.get(key)
+                    if isinstance(val, str) and val.strip():
+                        blob_id = val.strip()
+                        break
+        except ValueError:
+            blob_id = text
+    if not blob_id:
+        raise Rejected("file upload failed")
+    return blob_id
+
+
+def payload(
+    prompt: str,
+    turn: str,
+    session: Session,
+    attachments: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     """Build the GraphQL subscription request body for one Agent turn.
 
     Omitting identifiers starts a new Agent discussion. `isAgentDirectMessage`
@@ -72,8 +154,12 @@ def payload(prompt: str, turn: str, session: Session) -> dict[str, Any]:
     if session.parent_response:
         identifiers["parentResponseId"] = session.parent_response
 
+    query: dict[str, Any] = {"text": prompt, "isZeroStatePrompt": False}
+    if attachments:
+        query["attachments"] = attachments
+
     request_body: dict[str, Any] = {
-        "query": {"text": prompt, "isZeroStatePrompt": False},
+        "query": query,
         "enableTokenStreaming": True,
         "disableQuiz": False,
         "clientCapabilities": ["AST", "MULTI_MODE_PICKER"],
@@ -253,7 +339,14 @@ def preflight(client: Any) -> None:
             raise Rejected("Google sign-in required. No POST sent.")
 
 
-def send(client: Any, session: Session, prompt: str, *, page_checked: bool = False) -> Candidate:
+def send(
+    client: Any,
+    session: Session,
+    prompt: str,
+    *,
+    page_checked: bool = False,
+    attachments: list[tuple[str, str, bytes]] | None = None,
+) -> Candidate:
     """Send one prompt to Gemini Agent and return the completed Candidate reply."""
     if not prompt.strip():
         raise Rejected("empty prompt")
@@ -262,6 +355,19 @@ def send(client: Any, session: Session, prompt: str, *, page_checked: bool = Fal
         preflight(client)
     if not session or not all((session.xsrf, session.client_context, session.signature)):
         raise Rejected("dedicated authenticated session required")
+
+    query_attachments: list[dict[str, Any]] | None = None
+    if attachments:
+        query_attachments = [
+            {
+                "name": name,
+                "blob": {
+                    "blobId": upload_blob(client, session, data, mime_type),
+                    "mimeType": (mime_type or "application/octet-stream").split(";")[0].strip(),
+                },
+            }
+            for name, mime_type, data in attachments
+        ]
 
     turn = str(uuid.uuid4())
     headers = {
@@ -275,7 +381,7 @@ def send(client: Any, session: Session, prompt: str, *, page_checked: bool = Fal
         "POST",
         ENDPOINT,
         headers=headers,
-        json=payload(prompt, turn, session),
+        json=payload(prompt, turn, session, attachments=query_attachments),
         follow_redirects=False,
         timeout=90,
     ) as response:

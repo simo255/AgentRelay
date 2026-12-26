@@ -256,7 +256,7 @@ async def format_attachments(
             fence = "````" if "```" in snippet else "```"
             if link:
                 header = f"Attached file: {link}"
-            elif file_id and target_agent == "muse":
+            elif file_id and target_agent in {"muse", "gemini"}:
                 header = f"Attached file: {att.name} (full file sent natively)"
             elif file_id:
                 header = (
@@ -267,7 +267,7 @@ async def format_attachments(
             else:
                 header = f"Attached file: {att.name}"
             parts.append(f"{header}\n{fence}\n{snippet}\n{fence}")
-        elif file_id and target_agent == "muse":
+        elif file_id and target_agent in {"muse", "gemini"}:
             parts.append(f"{label}: {att.name} (sent natively)")
         elif file_id:
             size = len(att.data) if att.data is not None else 0

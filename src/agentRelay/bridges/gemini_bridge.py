@@ -59,9 +59,11 @@ class GeminiDirect:
         roster=None,
         profile_path: str = "",
         chrome_user: str = "",
+        files=None,
     ):
         self.router = router
         self.roster = roster
+        self.files = files
         self.session_path = Path(session_path)
         self.profile_path = profile_path
         self.chrome_user = chrome_user
@@ -110,7 +112,35 @@ class GeminiDirect:
             job.cancel()
         await asyncio.gather(*jobs, return_exceptions=True)
 
-    def _deliver_once(self, prompt, thread_key: str | None = None):
+    def _file_ids(self, task) -> list[str]:
+        return [
+            ref.removeprefix("file:")
+            for ref in (getattr(task, "context_refs", None) or [])
+            if isinstance(ref, str) and ref.startswith("file:")
+        ]
+
+    def _load_attachments(self, task) -> list[tuple[str, str, bytes]]:
+        if self.files is None:
+            return []
+        loaded: list[tuple[str, str, bytes]] = []
+        for fid in self._file_ids(task):
+            found = self.files.read_private(fid)
+            if found is not None:
+                loaded.append(found)
+        return loaded
+
+    def _delete_attachments(self, task) -> None:
+        if self.files is None:
+            return
+        for fid in self._file_ids(task):
+            self.files.delete_private(fid)
+
+    def _deliver_once(
+        self,
+        prompt,
+        thread_key: str | None = None,
+        attachments: list[tuple[str, str, bytes]] | None = None,
+    ):
         ctx = (
             open_session(self.session_path, thread_key=thread_key)
             if thread_key
@@ -118,7 +148,11 @@ class GeminiDirect:
         )
         with ctx as (client, session):
             # open_session has just checked the Agent page. Loading it again only adds a wait.
-            reply = send(client, session, prompt, page_checked=True)
+            reply = (
+                send(client, session, prompt, page_checked=True, attachments=attachments)
+                if attachments
+                else send(client, session, prompt, page_checked=True)
+            )
             if reply.request and reply.response:
                 if thread_key:
                     save_thread(
@@ -139,9 +173,14 @@ class GeminiDirect:
                 logger.warning("Gemini did not name its last message")
             return reply.text
 
-    def _deliver(self, prompt, thread_key: str | None = None):
+    def _deliver(
+        self,
+        prompt,
+        thread_key: str | None = None,
+        attachments: list[tuple[str, str, bytes]] | None = None,
+    ):
         try:
-            return self._deliver_once(prompt, thread_key=thread_key)
+            return self._deliver_once(prompt, thread_key=thread_key, attachments=attachments)
         except SignedOut:
             if not self.profile_path:
                 raise
@@ -151,16 +190,23 @@ class GeminiDirect:
                 self.session_path,
                 user=self.chrome_user or None,
             )
-            return self._deliver_once(prompt, thread_key=thread_key)
+            return self._deliver_once(prompt, thread_key=thread_key, attachments=attachments)
 
-    def _invoke_deliver(self, prompt: str, thread_key: str | None = None):
-        if thread_key is not None:
-            params = inspect.signature(self._deliver).parameters.values()
-            if any(
-                p.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
-                for p in params
-            ) or len(list(params)) >= 2:
-                return self._deliver(prompt, thread_key)
+    def _invoke_deliver(
+        self,
+        prompt: str,
+        thread_key: str | None = None,
+        attachments: list[tuple[str, str, bytes]] | None = None,
+    ):
+        params = list(inspect.signature(self._deliver).parameters.values())
+        has_var = any(
+            p.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+            for p in params
+        )
+        if attachments and (has_var or len(params) >= 3):
+            return self._deliver(prompt, thread_key, attachments)
+        if thread_key is not None and (has_var or len(params) >= 2):
+            return self._deliver(prompt, thread_key)
         return self._deliver(prompt)
 
     async def _approved(self, task_id, channel) -> bool:
@@ -205,8 +251,14 @@ class GeminiDirect:
                     channel = self.roster.channels.get(task.id)
                 turn = channel.binding.turn if channel else None
                 thread_key = getattr(current, "thread_key", None)
+                attachments = await asyncio.to_thread(self._load_attachments, current)
                 work = asyncio.ensure_future(
-                    asyncio.to_thread(self._invoke_deliver, task_prompt(current, turn), thread_key)
+                    asyncio.to_thread(
+                        self._invoke_deliver,
+                        task_prompt(current, turn),
+                        thread_key,
+                        attachments,
+                    )
                 )
                 answer = without_cards(await asyncio.shield(work))
             finally:
@@ -217,6 +269,7 @@ class GeminiDirect:
                 answer = "I passed on your message. The reply will arrive here."
             if answer or await self.router.repository.task_files(task.id):
                 await self.router.submit_task(task.id, "gemini", answer)
+                await asyncio.to_thread(self._delete_attachments, current)
             else:
                 await self.router.cancel_task(task.id, NO_ANSWER)
         except asyncio.CancelledError:
@@ -249,7 +302,7 @@ class GeminiBridge(InboxBridge):
         self.chrome_user = chrome_user
         self.direct: GeminiDirect | None = None
 
-    def bind(self, router, roster=None) -> None:
+    def bind(self, router, roster=None, files=None) -> None:
         if self.session_path:
             self.direct = GeminiDirect(
                 router,
@@ -257,6 +310,7 @@ class GeminiBridge(InboxBridge):
                 roster,
                 profile_path=self.profile_path,
                 chrome_user=self.chrome_user,
+                files=files,
             )
             router.gemini_direct = self.direct
 

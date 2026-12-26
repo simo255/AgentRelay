@@ -138,7 +138,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         {key: getattr(cfg, name.lower()) for key, name in BOT_ID_SETTINGS.items()},
     )
     bridges["dots"].live_scope = roster.live_scope
-    bridges["gemini"].bind(agent_router, roster)
+    bridges["gemini"].bind(agent_router, roster, files)
     if cfg.muse_ws_bundle and cfg.muse_session_path:
         from agentRelay.bridges.muse_direct import MuseDirect
         agent_router.muse_direct = MuseDirect(

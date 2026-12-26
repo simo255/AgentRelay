@@ -226,6 +226,9 @@ def bootstrap(client, html, cookies):
         fetch_xsrf(client),
         client_context(bl, locale=locale),
         signature.group(1) if signature else DEFAULT_SIGNATURE,
+        upload_feed=str(wiz.get("qKIAYe") or ""),
+        upload_pctx=str(wiz.get("Ylro7b") or ""),
+        upload_url=str(wiz.get("h1eoVe") or ""),
     )
     return session, google_cookies(cookies), {"bl": bl, "locale": locale}
 
@@ -235,6 +238,9 @@ def save(path, session, cookies, meta):
         "xsrf": session.xsrf,
         "client_context": session.client_context,
         "signature": session.signature,
+        "upload_feed": session.upload_feed,
+        "upload_pctx": session.upload_pctx,
+        "upload_url": session.upload_url,
         "cookies": cookies,
         "bl": meta.get("bl", ""),
         "locale": meta.get("locale", ""),
@@ -244,7 +250,14 @@ def save(path, session, cookies, meta):
 def load(path=SESSION_PATH):
     path = Path(path)
     data = json.loads(path.read_text(encoding="utf-8"))
-    session = Session(data["xsrf"], data["client_context"], data["signature"])
+    session = Session(
+        data["xsrf"],
+        data["client_context"],
+        data["signature"],
+        upload_feed=str(data.get("upload_feed") or ""),
+        upload_pctx=str(data.get("upload_pctx") or ""),
+        upload_url=str(data.get("upload_url") or ""),
+    )
     cookies = google_cookies(data.get("cookies") or [])
     if not all((session.xsrf, session.client_context, session.signature)):
         raise Rejected("saved session incomplete")

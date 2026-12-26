@@ -189,12 +189,17 @@ async def test_gateway_capabilities_and_inbound_attachments(
     direct.session_path.write_text("{}", encoding="utf-8")
     router.bridges["gemini"].direct = direct
 
-    received: list[tuple[str, str | None]] = []
+    received: list[tuple[str, str | None, list[tuple[str, str, bytes]] | None]] = []
 
-    def fake_deliver(prompt: str, thread_key: str | None = None) -> str:
-        received.append((prompt, thread_key))
+    def fake_deliver(
+        prompt: str,
+        thread_key: str | None = None,
+        attachments: list[tuple[str, str, bytes]] | None = None,
+    ) -> str:
+        received.append((prompt, thread_key, attachments))
         return "Got it"
 
+    direct.files = app_instance.state.files
     direct._deliver = fake_deliver
     sent: list[dict[str, Any]] = []
 
@@ -237,8 +242,10 @@ async def test_gateway_capabilities_and_inbound_attachments(
         client,
     )
     await asyncio.gather(*gw._inflight_prompts.values(), return_exceptions=True)
-    assert "Attached image: ![image.png](" in received[0][0]
+    assert "Attached image: image.png (sent natively)" in received[0][0]
+    assert "/files/" not in received[0][0]
     assert received[0][1] == f"acp:{sid}"
+    assert received[0][2] == [("image.png", "image/png", PNG_1X1)]
 
     # Text + embedded CSV resource
     await gw.handle_message(
@@ -286,8 +293,89 @@ async def test_gateway_capabilities_and_inbound_attachments(
         client,
     )
     await asyncio.gather(*gw._inflight_prompts.values(), return_exceptions=True)
-    assert "Attached image: ![image.png](" in received[2][0]
+    assert "Attached image: image.png (sent natively)" in received[2][0]
+    assert "/files/" not in received[2][0]
     assert received[2][1] == f"acp:{sid}:g1"
+    assert received[2][2] == [("image.png", "image/png", PNG_1X1)]
+
+
+def test_gemini_scotty_upload_and_send_attachments() -> None:
+    import json
+
+    from agentRelay.bridges.gemini_transport import ENDPOINT, Session, send
+
+    calls: list[tuple[str, str, dict[str, str], bytes]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append((request.method, str(request.url), dict(request.headers), request.content))
+        if request.url.path == "/upload/":
+            return httpx.Response(
+                200,
+                headers={"x-goog-upload-url": "https://push.clients6.google.com/upload/session-1"},
+            )
+        if request.url.path == "/upload/session-1":
+            return httpx.Response(
+                200,
+                headers={
+                    "x-goog-upload-status": "final",
+                    "x-goog-upload-header-blob-id": "/contrib_service/ttl_1d/test_blob",
+                },
+            )
+        assert str(request.url) == ENDPOINT
+        body = json.loads(request.content)
+        atts = body["variables"]["input"]["request"]["query"]["attachments"]
+        assert atts == [
+            {
+                "name": "dot.png",
+                "blob": {
+                    "blobId": "/contrib_service/ttl_1d/test_blob",
+                    "mimeType": "image/png",
+                },
+            }
+        ]
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "generate": {
+                        "phase": "COMPLETED",
+                        "conversationId": "c_img",
+                        "turn": {
+                            "currentTurnIdentifiers": {"conversationId": "c_img", "requestId": "r1"},
+                            "response": {
+                                "selectedResponseId": "rc1",
+                                "modelResponses": [
+                                    {"responseId": "rc1", "textResponse": {"text": "Red"}}
+                                ],
+                            },
+                        },
+                    }
+                }
+            },
+        )
+
+    session = Session(
+        "xsrf",
+        "ctx",
+        "sig",
+        upload_feed="feeds/mcudyrk2a4khkz",
+        upload_pctx="pctx-val",
+        upload_url="https://push.clients6.google.com/upload/",
+    )
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        reply = send(
+            client,
+            session,
+            "What color?",
+            page_checked=True,
+            attachments=[("dot.png", "image/png", PNG_1X1)],
+        )
+    assert reply.text == "Red"
+    assert len(calls) == 3
+    assert calls[0][2]["push-id"] == "feeds/mcudyrk2a4khkz"
+    assert calls[0][2]["x-client-pctx"] == "pctx-val"
+    assert calls[0][2]["x-tenant-id"] == "bard-storage"
+    assert calls[1][3] == PNG_1X1
 
 
 async def test_private_upload_mcp_file_read_and_never_public(

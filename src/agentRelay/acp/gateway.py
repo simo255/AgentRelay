@@ -515,7 +515,7 @@ class ACPGateway:
             user_text = prompt_for_agent(local_prompt, session, native)
             private_ids: list[str] = []
             if attachments:
-                use_private = session.target_agent in {"muse", "dots", "grok", "duet"}
+                use_private = True
                 attached = await format_attachments(
                     list(attachments),
                     lambda name, mime, data: self._upload_attachment(
