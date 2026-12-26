@@ -8,6 +8,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "testserver"})
 _WEAK_VALUES = frozenset({"admin", "password", "secret", "changeme", "change-me", "123456", "test"})
+DEFAULT_MCP_MAX_BODY_BYTES = 2 * 1024 * 1024
 
 
 class Settings(BaseSettings):
@@ -67,6 +68,7 @@ class Settings(BaseSettings):
     dots_mcp_events_enabled: bool = True
     dots_event_webhook_url: str = ""
     mcp_subscriptions_path: str = "./data/mcp_subscriptions.json"
+    mcp_max_body_bytes: int = Field(default=DEFAULT_MCP_MAX_BODY_BYTES, ge=1)
 
     def is_local(self) -> bool:
         """Return True when configured for a local or test host."""
