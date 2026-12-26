@@ -62,6 +62,19 @@ def test_a_message_that_mentions_a_tag_is_kept(text):
 
 
 MEMBER = "This message is from member 00000000-0000-4000-8000-000000000000.\n"
+OWNER_MEMBER = (
+    "This message is from the owner of this server, "
+    "member ceb433b6-b42e-4efb-a98e-1d341111a35c.\n"
+)
+CHROME = (
+    "The person's own Chrome is connected through the OpenBot extension. Use it only when this "
+    "message asks for their own Chrome, or continues work in a Chrome tab that you opened: "
+    'openbot_browser open with browser "chrome" opens a page there with their sign-ins, and they '
+    "approve each new site on a card in the OpenBot side panel only. Before your first open there "
+    "in this chat, tell them to open the OpenBot side panel in Chrome (click the Extensions icon, "
+    "the puzzle piece, in the Chrome toolbar, then click OpenBot) and keep it open. For all other "
+    "web work, use the OpenBot browser: call open without browser.\n\n"
+)
 COMPUTER = (
     'The person who sent this message shares their own computer with you: "pc" (Windows). '
     "To use it, call openbot.tool_call.\n\n"
@@ -78,12 +91,20 @@ OLD_CHAT = (
 
 
 @pytest.mark.parametrize("notes", [
-    MEMBER, COMPUTER, COMPUTER + MEMBER, COMPUTERS + MEMBER, OLD_CHAT, OLD_CHAT + COMPUTER + MEMBER,
+    MEMBER, OWNER_MEMBER, CHROME, CHROME + OWNER_MEMBER,
+    COMPUTER, COMPUTER + MEMBER, COMPUTER + CHROME + OWNER_MEMBER,
+    CHROME + COMPUTER + OWNER_MEMBER, COMPUTERS + MEMBER,
+    OLD_CHAT, OLD_CHAT + COMPUTER + MEMBER,
 ])
 @pytest.mark.parametrize("message", ["Hello", "First\n\nSecond", "Explain: " + COMPUTER + "ok"])
 def test_notes_written_before_the_message_are_removed(notes, message):
     assert message_text(blocks(notes + message)) == message
     assert message_text((notes + message).replace("\n", "\r\n")) == message
+
+
+def test_slash_commands_survive_chrome_and_owner_notes():
+    assert message_text(blocks(CHROME + OWNER_MEMBER + "/new")) == "/new"
+    assert message_text(blocks(CHROME + OWNER_MEMBER + "/steer fix")) == "/steer fix"
 
 
 def test_every_message_of_a_combined_turn_is_kept():

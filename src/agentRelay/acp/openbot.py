@@ -40,8 +40,9 @@ _PREVIOUS_CHAT = re.compile(
     re.DOTALL,
 )
 _SENDER_NOTES = (
-    r"(?:The person who sent this message shares [^\n]* with you: [^\n]*\n\n)?"
-    r"(?:This message is from member [0-9a-f-]{36}\.\n)?"
+    r"(?:The person who sent this message shares [^\n]* with you: [^\n]*\n\n"
+    r"|The person's own Chrome is connected through the OpenBot extension\.[^\n]*\n\n)*"
+    r"(?:This message is from (?:the owner of this server, )?member [0-9a-f-]{36}\.\n)?"
 )
 OPERATIONS = {"list_bots", "coordinate", "status", "history"}
 

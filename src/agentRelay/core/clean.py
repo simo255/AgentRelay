@@ -93,7 +93,8 @@ def clean_message(text: str) -> str:
     """Return only the message, with the name of the bot that wrote it, if any."""
     clean = text.replace("\r\n", "\n").strip()
     if intro := _PROACTIVITY.match(clean):
-        clean = strip_notes(clean[intro.end() :])
+        clean = clean[intro.end() :]
+    clean = strip_notes(clean)
     clean = _LIVE_TEAMMATES.sub("", clean).strip()
     if (mate := _TEAMMATE.match(clean)) and mate["body"].strip():
         kind = "Reply" if mate["reply"] else "Question"

@@ -9,6 +9,19 @@ INTRO = (
     "--- current message ---\n"
 )
 MEMBER = "This message is from member 00000000-0000-4000-8000-000000000000.\n"
+OWNER_MEMBER = (
+    "This message is from the owner of this server, "
+    "member ceb433b6-b42e-4efb-a98e-1d341111a35c.\n"
+)
+CHROME = (
+    "The person's own Chrome is connected through the OpenBot extension. Use it only when this "
+    "message asks for their own Chrome, or continues work in a Chrome tab that you opened: "
+    'openbot_browser open with browser "chrome" opens a page there with their sign-ins, and they '
+    "approve each new site on a card in the OpenBot side panel only. Before your first open there "
+    "in this chat, tell them to open the OpenBot side panel in Chrome (click the Extensions icon, "
+    "the puzzle piece, in the Chrome toolbar, then click OpenBot) and keep it open. For all other "
+    "web work, use the OpenBot browser: call open without browser.\n\n"
+)
 TEAMMATES = (
     "\n\n[LIVE TEAMMATES]\nTeammates you can reach right now.\n"
     "- Shopper — available [id: 1]\n[/LIVE TEAMMATES]"
@@ -45,6 +58,7 @@ SETTLED = "Your downstream room requests have settled. Review the results.\n\n"
 
 @pytest.mark.parametrize(("text", "expected"), [
     (INTRO + MEMBER + "Hi\n\nthere", "Hi\n\nthere"),
+    (CHROME + OWNER_MEMBER + "comment ca va", "comment ca va"),
     (INTRO + "Hi", "Hi"),
     (teammate("What is 2 + 2?"), "Question from OpenBot teammate Any Bot:\nWhat is 2 + 2?"),
     (teammate("4", reply=True), "Reply from OpenBot teammate Any Bot:\n4"),
@@ -97,10 +111,13 @@ def test_title_comes_from_the_message():
 
 async def test_every_agent_gets_the_clean_message(app_instance):
     router = app_instance.state.router
-    text = INTRO + MEMBER + "Hi"
-    for agent in ("dots", "muse", "gemini", "grok", "duet"):
-        for app in ("openbot", None):
-            task, _ = await router.assign_task(
-                "mausbot", agent, text.splitlines()[0][:80], text,
-                wake_target=False, notify_origin=False, app=app)
-            assert (task.instructions, task.title) == ("Hi", "Hi")
+    for text, expected in (
+        (INTRO + MEMBER + "Hi", "Hi"),
+        (CHROME + OWNER_MEMBER + "comment ca va", "comment ca va"),
+    ):
+        for agent in ("dots", "muse", "gemini", "grok", "duet"):
+            for app in ("openbot", None):
+                task, _ = await router.assign_task(
+                    "mausbot", agent, text.splitlines()[0][:80], text,
+                    wake_target=False, notify_origin=False, app=app)
+                assert (task.instructions, task.title) == (expected, expected)
