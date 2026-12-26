@@ -288,3 +288,124 @@ async def test_gateway_capabilities_and_inbound_attachments(
     await asyncio.gather(*gw._inflight_prompts.values(), return_exceptions=True)
     assert "Attached image: ![image.png](" in received[2][0]
     assert received[2][1] == f"acp:{sid}:g1"
+
+
+async def test_private_upload_mcp_file_read_and_never_public(
+    client: httpx.AsyncClient, app_instance
+) -> None:
+    from agentRelay.auth import AuthenticatedPrincipal
+    from agentRelay.mcp_server.server import current_principal
+
+    resp = await client.post(
+        "/api/files",
+        params={"name": "secret.png", "private": "true"},
+        content=PNG_1X1,
+        headers={"Authorization": "Bearer test-secret-token", "Content-Type": "image/png"},
+    )
+    assert resp.status_code == 201
+    data = resp.json()
+    assert "url" not in data and "link" not in data
+    file_id = data["file_id"]
+
+    # Private files are never served on GET /files/...
+    assert (await client.get(f"/files/{file_id}/secret.png")).status_code == 404
+    assert (await client.get(f"/files/_private/{file_id}/secret.png")).status_code == 404
+
+    bundle = app_instance.state.mcp_bundle
+    token = current_principal.set(
+        AuthenticatedPrincipal(agent_id="dots", is_admin=False)
+    )
+    try:
+        read = await bundle.file_read(file_id=file_id, agent_id="dots")
+        assert read["name"] == "secret.png"
+        assert read["mime_type"] == "image/png"
+        assert read["size"] == len(PNG_1X1)
+        assert base64.b64decode(read["base64_data"]) == PNG_1X1
+
+        from mcp.server.mcpserver.exceptions import ToolError
+
+        try:
+            await bundle.file_read(file_id=file_id, agent_id="muse")
+        except ToolError as exc:
+            assert "belongs to 'dots'" in str(exc)
+        else:
+            raise AssertionError("Expected ToolError for mismatched agent_id")
+    finally:
+        current_principal.reset(token)
+
+
+async def test_dots_and_muse_use_zero_url_private_attachments(
+    client: httpx.AsyncClient, app_instance, tmp_path: Path
+) -> None:
+    from agentRelay.bridges.muse_direct import MuseDirect
+
+    sent: list[dict[str, Any]] = []
+
+    async def writer(obj: dict[str, Any]) -> None:
+        sent.append(obj)
+
+    # Dots: private upload + file_read instruction, zero public URL
+    gw_dots = ACPGateway(
+        base_url="http://testserver",
+        token="test-secret-token",
+        default_target="dots",
+        timeout_sec=10,
+        session_store=ACPSessionStore(tmp_path / "dots_acp.json"),
+        write_line=writer,
+    )
+    await gw_dots.handle_message({"id": 1, "method": "session/new", "params": {}}, client)
+    sid_dots = sent[-1]["result"]["sessionId"]
+    await gw_dots.handle_message(
+        {
+            "id": 2,
+            "method": "session/prompt",
+            "params": {
+                "sessionId": sid_dots,
+                "prompt": [
+                    {"type": "text", "text": "Inspect this"},
+                    {
+                        "type": "image",
+                        "mimeType": "image/png",
+                        "data": base64.b64encode(PNG_1X1).decode(),
+                    },
+                ],
+            },
+        },
+        client,
+    )
+    dots_tasks = await app_instance.state.router.repository.list_tasks(agent_id="dots")
+    for _ in range(20):
+        if dots_tasks:
+            break
+        await asyncio.sleep(0.05)
+        dots_tasks = await app_instance.state.router.repository.list_tasks(agent_id="dots")
+    assert dots_tasks
+    dots_task = dots_tasks[0]
+    assert "/files/" not in dots_task.instructions
+    assert 'file_read(file_id="' in dots_task.instructions
+    assert any(r.startswith("file:") for r in dots_task.context_refs)
+    for task in list(gw_dots._inflight_prompts.values()):
+        task.cancel()
+    await asyncio.gather(*gw_dots._inflight_prompts.values(), return_exceptions=True)
+
+    # Muse: private upload + native MuseChatItem loaded by MuseDirect._load_items
+    fid = app_instance.state.files.save_private("photo.png", PNG_1X1, "image/png")
+    task, _ = await app_instance.state.router.assign_task(
+        from_agent="mausbot",
+        to_agent="muse",
+        title="Photo",
+        instructions="What is this?",
+        wake_target=False,
+        notify_origin=False,
+        attachment_ids=[fid],
+    )
+    direct = MuseDirect(app_instance.state.router, None, "/unused", app_instance.state.files)
+    items = direct._load_items(task)
+    assert items == [{
+        "type": "image",
+        "mime_type": "image/png",
+        "data_base64": base64.b64encode(PNG_1X1).decode("ascii"),
+        "filename": "photo.png",
+    }]
+    direct._delete_items(task)
+    assert app_instance.state.files.read_private(fid) is None

@@ -10,7 +10,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from agentRelay.bridges.dots_bridge import PROGRESS_RULE
-from agentRelay.files import MAX_FILE_BYTES, MAX_FILES, FileStore, safe_name
+from agentRelay.files import IMAGES, MAX_FILE_BYTES, MAX_FILES, FileStore, safe_name
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
@@ -321,6 +321,34 @@ class MuseDirect:
                 return
         await self.router.cancel_task(task.id, UNCERTAIN)
 
+    def _file_ids(self, task) -> list[str]:
+        return [
+            ref.removeprefix("file:")
+            for ref in (getattr(task, "context_refs", None) or [])
+            if isinstance(ref, str) and ref.startswith("file:")
+        ]
+
+    def _load_items(self, task) -> list[dict[str, str]]:
+        """Read private inbound attachments for native Muse WebSocket delivery."""
+        items: list[dict[str, str]] = []
+        for fid in self._file_ids(task):
+            found = self.files.read_private(fid)
+            if found is None:
+                continue
+            name, mime, data = found
+            is_image = mime.startswith("image/") or Path(name).suffix.lower() in IMAGES
+            items.append({
+                "type": "image" if is_image else "file",
+                "mime_type": mime,
+                "data_base64": base64.b64encode(data).decode("ascii"),
+                "filename": name,
+            })
+        return items
+
+    def _delete_items(self, task) -> None:
+        for fid in self._file_ids(task):
+            self.files.delete_private(fid)
+
     async def _turn(self, task):
         start = time.monotonic()
         unit = "muse-turn-" + uuid4().hex
@@ -338,11 +366,15 @@ class MuseDirect:
                     raise ConnectionError()
                 if isinstance(ready.get("sessionId"), str):
                     turn["sessionId"] = ready["sessionId"]
+            items = await asyncio.to_thread(self._load_items, task)
             async with self.router._get_task_lock(task.id):
                 current = await self.router.repository.get_task(task.id)
                 if not current or current.status != "dispatched":
                     return
-                payload = (json.dumps({"prompt": self._prompt(current)}) + "\n").encode()
+                turn_msg: dict[str, object] = {"prompt": self._prompt(current)}
+                if items:
+                    turn_msg["items"] = items
+                payload = (json.dumps(turn_msg) + "\n").encode()
                 sent = True
                 self.sent.add(task.id)
                 turn["startedAt"] = int(time.time() * 1000)
@@ -355,6 +387,7 @@ class MuseDirect:
             answer = await self._answer(task, proc)
             self.router.bridges["muse"].out_of_credits = False
             await self.router.submit_task(task.id, "muse", answer)
+            await asyncio.to_thread(self._delete_items, task)
             self._refresh_quota()
             logger.info("Muse WS complete in %.2fs", time.monotonic() - start)
         except Exception as exc:

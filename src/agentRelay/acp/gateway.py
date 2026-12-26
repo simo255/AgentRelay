@@ -255,14 +255,24 @@ class ACPGateway:
                 await asyncio.sleep(RECONNECT_DELAY)
 
     async def _upload_attachment(
-        self, client: httpx.AsyncClient, sid: str, name: str, mime_type: str, data: bytes
+        self,
+        client: httpx.AsyncClient,
+        sid: str,
+        name: str,
+        mime_type: str,
+        data: bytes,
+        *,
+        private: bool = False,
     ) -> dict[str, Any] | None:
         try:
+            params: dict[str, str] = {"name": name}
+            if private:
+                params["private"] = "true"
             resp = await self._post_when_up(
                 client,
                 sid,
                 "/api/files",
-                params={"name": name},
+                params=params,
                 content=data,
                 headers={"Content-Type": mime_type or "application/octet-stream"},
             )
@@ -278,13 +288,14 @@ class ACPGateway:
         prompt_text: str,
         title: str | None = None,
         wake: bool = True,
+        attachment_ids: list[str] | tuple[str, ...] = (),
     ) -> str:
         task_title = (
             title.strip()[:80]
             if title and title.strip()
             else (prompt_text.splitlines()[0][:80] if prompt_text else "MausBot ACP Turn")
         )
-        payload = {
+        payload: dict[str, Any] = {
             "from_agent": "mausbot",
             "to_agent": session.target_agent,
             "title": task_title,
@@ -293,6 +304,8 @@ class ACPGateway:
             "notify_origin": False,
             "thread_key": _thread_key(session),
         }
+        if attachment_ids:
+            payload["attachment_ids"] = list(attachment_ids)
         if self.app:
             payload["app"] = self.app
         resp = await self._post_when_up(client, session.session_id, "/api/tasks", json=payload)
@@ -500,10 +513,16 @@ class ACPGateway:
                 return
             local_prompt = user_text
             user_text = prompt_for_agent(local_prompt, session, native)
+            private_ids: list[str] = []
             if attachments:
+                use_private = session.target_agent in {"muse", "dots", "grok", "duet"}
                 attached = await format_attachments(
                     list(attachments),
-                    lambda name, mime, data: self._upload_attachment(client, sid, name, mime, data),
+                    lambda name, mime, data: self._upload_attachment(
+                        client, sid, name, mime, data, private=use_private
+                    ),
+                    target_agent=session.target_agent,
+                    private_ids=private_ids,
                 )
                 if attached:
                     user_text = f"{user_text}\n\n{attached}" if user_text else attached
@@ -514,7 +533,12 @@ class ACPGateway:
                 clean_title = lines[0][:80] if lines else "MausBot ACP Turn"
             self._creating.add(session.session_id)
             task_id = await self._create_relay_task(
-                client, session, user_text, title=clean_title, wake=native is None
+                client,
+                session,
+                user_text,
+                title=clean_title,
+                wake=native is None,
+                attachment_ids=private_ids,
             )
             self._creating.discard(session.session_id)
             if session.session_id in self._cancel_requested:

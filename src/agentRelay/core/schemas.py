@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_valid
 from agentRelay.core.apps import OTHER_APPS
 
 _THREAD_KEY_RE = re.compile(r"^[A-Za-z0-9:._-]{1,128}$")
+_FILE_ID_RE = re.compile(r"^[\w-]{43}$", re.ASCII)
 
 ConnectionMode = Literal["mcp_push", "mcp_pull", "local_hub"]
 AgentStatus = Literal["active", "ready", "asleep", "disconnected"]
@@ -50,6 +51,15 @@ class TaskCreate(BaseModel):
     # The chat app, when it is not OpenMausBot.
     app: str | None = None
     thread_key: str | None = Field(default=None, max_length=128)
+    attachment_ids: list[str] = Field(default_factory=list, max_length=8)
+
+    @field_validator("attachment_ids")
+    @classmethod
+    def _valid_attachment_ids(cls, value: list[str]) -> list[str]:
+        for item in value:
+            if not _FILE_ID_RE.fullmatch(item):
+                raise ValueError("Invalid attachment_id")
+        return value
 
     @field_validator("app")
     @classmethod

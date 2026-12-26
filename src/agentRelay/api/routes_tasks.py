@@ -129,6 +129,7 @@ async def list_tasks(
 async def upload_inbound_file(
     request: Request,
     name: str = Query(default="file", min_length=1, max_length=255),
+    private: bool = Query(default=False),
     principal: AuthenticatedPrincipal = Depends(require_api_principal),
 ) -> dict[str, Any]:
     """Store an attachment sent from an ACP chat app (admin gateway token only)."""
@@ -144,6 +145,21 @@ async def upload_inbound_file(
     if not body:
         raise HTTPException(status_code=400, detail="The file is empty")
     stored_name = safe_name(named(name, mime))
+    if private:
+        file_id = await asyncio.to_thread(
+            request.app.state.files.save_private,
+            stored_name,
+            body,
+            mime,
+            ttl_sec=INBOUND_TTL_SEC,
+        )
+        return {
+            "file_id": file_id,
+            "name": stored_name,
+            "mime_type": mime or "application/octet-stream",
+            "size": len(body),
+            "expires_in_sec": INBOUND_TTL_SEC,
+        }
     url = await asyncio.to_thread(
         request.app.state.files.save,
         stored_name,
@@ -208,6 +224,7 @@ async def create_task(
             # Only the gateway has the admin token.
             app=payload.app if principal.is_admin else None,
             thread_key=payload.thread_key if principal.is_admin else None,
+            attachment_ids=payload.attachment_ids if principal.is_admin else [],
             caller_principal=principal,
         )
     except PermissionError as exc:

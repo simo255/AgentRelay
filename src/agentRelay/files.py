@@ -25,7 +25,7 @@ INBOUND_MAX_READS = 3
 DOWNLOAD_SEC = 60
 MAX_REDIRECTS = 3
 # None of these are names that safe_name() returns, so they can never be read through a link.
-_WAITING, _RECEIVING, _META = ".waiting", ".receiving", ".meta"
+_WAITING, _RECEIVING, _META, _PRIVATE = ".waiting", ".receiving", ".meta", "_private"
 
 # Shown in the page. Everything else is downloaded, so a file can never run as a web page.
 IMAGES = {
@@ -143,6 +143,56 @@ class FileStore:
         (path.parent / _WAITING).write_text(json.dumps(note), encoding="utf-8")
         return url
 
+    def save_private(
+        self,
+        name: str,
+        data: bytes,
+        mime_type: str = "",
+        *,
+        ttl_sec: int = INBOUND_TTL_SEC,
+    ) -> str:
+        """Store an attachment privately (never served on GET /files/...), returning its ID."""
+        safe = safe_name(name)
+        file_id = secrets.token_urlsafe(32)
+        folder = self.root / _PRIVATE / file_id
+        folder.mkdir(parents=True, mode=0o700)
+        (folder / safe).write_bytes(data)
+        meta = {
+            "name": safe,
+            "mime_type": mime_type or "application/octet-stream",
+            "expires": time.time() + ttl_sec,
+        }
+        (folder / _META).write_text(json.dumps(meta), encoding="utf-8")
+        return file_id
+
+    def read_private(self, file_id: str) -> tuple[str, str, bytes] | None:
+        """Read a private attachment by ID, or None if missing or expired."""
+        if not re.fullmatch(r"[\w-]{43}", file_id, re.ASCII):
+            return None
+        folder = self.root / _PRIVATE / file_id
+        meta_path = folder / _META
+        if not meta_path.is_file():
+            return None
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if not isinstance(meta, dict) or time.time() > float(meta["expires"]):
+                shutil.rmtree(folder, ignore_errors=True)
+                return None
+            safe = safe_name(str(meta["name"]))
+            path = folder / safe
+            if not path.is_file():
+                shutil.rmtree(folder, ignore_errors=True)
+                return None
+            return safe, str(meta.get("mime_type") or "application/octet-stream"), path.read_bytes()
+        except (OSError, ValueError, KeyError, TypeError):
+            shutil.rmtree(folder, ignore_errors=True)
+            return None
+
+    def delete_private(self, file_id: str) -> None:
+        """Remove a private attachment immediately after consumption."""
+        if re.fullmatch(r"[\w-]{43}", file_id, re.ASCII):
+            shutil.rmtree(self.root / _PRIVATE / file_id, ignore_errors=True)
+
     def _new(self, name: str) -> tuple[Path, str]:
         name = safe_name(name)
         token = secrets.token_urlsafe(32)
@@ -222,6 +272,25 @@ class FileStore:
         removed = 0
         for folder in self.root.glob("*"):
             if not folder.is_dir():
+                continue
+            if folder.name == _PRIVATE:
+                for private_folder in folder.glob("*"):
+                    if not private_folder.is_dir():
+                        continue
+                    meta_path = private_folder / _META
+                    expired = private_folder.stat().st_mtime < cutoff
+                    if not expired and meta_path.is_file():
+                        try:
+                            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                            expired = (
+                                not isinstance(meta, dict)
+                                or ("expires" in meta and float(meta["expires"]) < now)
+                            )
+                        except (OSError, ValueError, TypeError):
+                            expired = True
+                    if expired:
+                        shutil.rmtree(private_folder, ignore_errors=True)
+                        removed += 1
                 continue
             expired = folder.stat().st_mtime < cutoff
             meta_path = folder / _META

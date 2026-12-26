@@ -157,6 +157,7 @@ class AgentRouter:
         notify_origin: bool = True,
         app: str | None = None,
         thread_key: str | None = None,
+        attachment_ids: list[str] | tuple[str, ...] = (),
         caller_principal: AuthenticatedPrincipal | None = None,
         muse_private: bool = False,
     ) -> tuple[TaskRead, DispatchResult | None]:
@@ -179,6 +180,7 @@ class AgentRouter:
             notify_origin=notify_origin,
             app=app,
             thread_key=thread_key,
+            attachment_ids=attachment_ids,
             muse_direct=bool(
                 self.muse_direct and to_agent == "muse" and from_agent == "mausbot"
                 and not notify_origin

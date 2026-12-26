@@ -95,7 +95,8 @@ async def test_exposed_tools_and_stale_arguments(app_instance) -> None:
     server = app_instance.state.mcp_bundle.server
     assert {t.name for t in await server.list_tools()} == {
         "task_assign", "task_list", "task_submit", "task_progress", "hub_status", "file_send",
-        "mausbot_list_bots", "mausbot_coordinate", "mausbot_assignment_status", "group_history",
+        "file_read", "mausbot_list_bots", "mausbot_coordinate", "mausbot_assignment_status",
+        "group_history",
     }
     # A client with a cached schema may still send arguments that no longer exist.
     await server.call_tool("task_assign", {

@@ -215,8 +215,11 @@ def extract_text(att: Attachment) -> str | None:
 async def format_attachments(
     attachments: list[Attachment],
     upload: Callable[[str, str, bytes], Awaitable[dict[str, Any] | None]],
+    *,
+    target_agent: str = "",
+    private_ids: list[str] | None = None,
 ) -> str:
-    """Upload inbound attachments and return Markdown blocks to append to the agent prompt."""
+    """Format inbound attachments, avoiding URLs for inline text and private uploads."""
     remaining = MAX_TOTAL_INLINE_CHARS
     parts: list[str] = []
 
@@ -234,7 +237,15 @@ async def format_attachments(
             except Exception:
                 uploaded = None
 
+        file_id = str(uploaded["file_id"]) if uploaded and uploaded.get("file_id") else ""
+        if file_id and private_ids is not None:
+            private_ids.append(file_id)
         link = str(uploaded["link"]) if uploaded and uploaded.get("link") else ""
+        is_image = (
+            att.mime_type.startswith("image/")
+            or Path(att.name).suffix.lower() in IMAGES
+        )
+        label = "Attached image" if is_image else "Attached file"
 
         if inline_text and text is not None:
             if truncated:
@@ -243,14 +254,30 @@ async def format_attachments(
                 snippet = text
             remaining -= min(len(text), limit)
             fence = "````" if "```" in snippet else "```"
-            header = f"Attached file: {link}" if link else f"Attached file: {att.name}"
+            if link:
+                header = f"Attached file: {link}"
+            elif file_id and target_agent == "muse":
+                header = f"Attached file: {att.name} (full file sent natively)"
+            elif file_id:
+                header = (
+                    f"Attached file: {att.name} "
+                    f'(call MCP tool file_read(file_id="{file_id}", agent_id="{target_agent}") '
+                    "for the full file)"
+                )
+            else:
+                header = f"Attached file: {att.name}"
             parts.append(f"{header}\n{fence}\n{snippet}\n{fence}")
-        elif link:
-            is_image = (
-                att.mime_type.startswith("image/")
-                or Path(att.name).suffix.lower() in IMAGES
+        elif file_id and target_agent == "muse":
+            parts.append(f"{label}: {att.name} (sent natively)")
+        elif file_id:
+            size = len(att.data) if att.data is not None else 0
+            mime = att.mime_type or "application/octet-stream"
+            parts.append(
+                f"{label}: {att.name} ({mime}, {size} bytes) — "
+                f'call MCP tool file_read(file_id="{file_id}", agent_id="{target_agent}") '
+                "to read it."
             )
-            label = "Attached image" if is_image else "Attached file"
+        elif link:
             parts.append(f"{label}: {link}")
         elif att.uri.startswith(("http://", "https://")):
             parts.append(f"Attached link: [{att.name}]({att.uri})")

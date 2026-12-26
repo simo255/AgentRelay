@@ -92,6 +92,7 @@ class MCPToolsBundle:
     task_submit: Any
     task_progress: Any
     file_send: Any
+    file_read: Any
     hub_status: Any
     mausbot_list_bots: Any
     mausbot_coordinate: Any
@@ -553,6 +554,35 @@ def create_mcp_server(
             urls.append(url)
         return {"sent": True, "links": [file_link(url) for url in urls], "next_action": where}
 
+    @mcp.tool(
+        annotations=ToolAnnotations(
+            read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False
+        )
+    )
+    @readable_errors
+    async def file_read(file_id: str, agent_id: str) -> dict[str, Any]:
+        """Read a private inbound attachment sent with a task, returning base64 bytes.
+
+        Only authenticated agents may call this tool. Private files are never served on public URLs
+        and expire automatically.
+        """
+        if store is None:
+            raise ValueError("This server does not accept files")
+        principal = current_principal.get()
+        agent = normalize_agent(agent_id)
+        if principal and not principal.is_admin and principal.agent_id != agent:
+            raise PermissionError(f"This login belongs to '{principal.agent_id}', not '{agent}'")
+        found = await asyncio.to_thread(store.read_private, file_id)
+        if found is None:
+            raise ValueError("File not found or expired")
+        name, mime_type, data = found
+        return {
+            "name": name,
+            "mime_type": mime_type,
+            "size": len(data),
+            "base64_data": base64.b64encode(data).decode("ascii"),
+        }
+
     @mcp.tool()
     async def hub_status() -> dict[str, Any]:
         """Return all agents, their status, last_seen_at, and pending task counts.
@@ -570,6 +600,7 @@ def create_mcp_server(
         task_submit=task_submit,
         task_progress=task_progress,
         file_send=file_send,
+        file_read=file_read,
         hub_status=hub_status,
         mausbot_list_bots=mausbot_list_bots,
         mausbot_coordinate=mausbot_coordinate,

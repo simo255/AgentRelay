@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
 import { MuseNativeGateway } from './src/main/muse-native/gateway'
-import { MUSE_STREAM_STOPPED, MuseChatChannel, streamChat, type MuseMediaPart } from './src/main/muse-native/chat'
+import { MUSE_STREAM_STOPPED, MuseChatChannel, streamChat, type MuseChatItem, type MuseMediaPart } from './src/main/muse-native/chat'
 import { sendAnswer } from './files'
 import { recoverTurn } from './recover'
 import { follow } from './telemetry'
@@ -109,13 +109,16 @@ async function run() {
     stage = 'subscribe'
     await channel.ensure()
     let prompt = init.prompt
+    let items: MuseChatItem[] | undefined
     if (production) {
       stage = 'session'
       sessionId = await primarySession(gw)
       console.log(JSON.stringify({ready: true, sessionId}))
       const turn = await lines.next()
       if (turn.done) return
-      prompt = JSON.parse(turn.value).prompt
+      const parsed = JSON.parse(turn.value)
+      prompt = parsed.prompt
+      items = Array.isArray(parsed.items) && parsed.items.length ? parsed.items : undefined
       if (typeof prompt !== 'string' || !prompt.trim()) throw Error()
       void (async () => {
         for (;;) {
@@ -137,7 +140,7 @@ async function run() {
     let streamBlocked = false
     let emittedAny = false
     const result = await streamChat(gw, channel, {
-      text: prompt, sessionId, nodeId: randomUUID(),
+      text: prompt, sessionId, nodeId: randomUUID(), items,
       onAck: () => { if (!production) console.log('ack', elapsed()) }
     }, update => {
       if (update.media) media.set(update.messageId, update.media)

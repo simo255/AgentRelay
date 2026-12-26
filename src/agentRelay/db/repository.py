@@ -90,10 +90,14 @@ class AgentRelayRepository:
         app: str | None = None,
         thread_key: str | None = None,
         muse_direct: bool = False,
+        attachment_ids: Sequence[str] = (),
     ) -> TaskRead:
         """Insert a new queued task."""
         async with self._session_factory() as session:
             now = utc_now()
+            refs = (["muse_ws"] if muse_direct else []) + [
+                f"file:{fid}" for fid in attachment_ids
+            ]
             row = Task(
                 id=str(uuid4()),
                 parent_task_id=parent_task_id,
@@ -104,7 +108,7 @@ class AgentRelayRepository:
                 notify_origin=notify_origin,
                 app=app,
                 thread_key=thread_key,
-                context_refs=["muse_ws"] if muse_direct else [],
+                context_refs=refs,
                 status="queued",
                 created_at=now,
                 updated_at=now,
@@ -127,15 +131,22 @@ class AgentRelayRepository:
 
     async def release_muse(self, task_id: str) -> bool:
         """Make an unsent direct chat visible to the existing watch exactly once."""
-        async with self._session_factory() as session:
-            res = await session.execute(update(Task).where(
-                Task.id == task_id, Task.to_agent == "muse", Task.status == "dispatched",
-                Task.context_refs[0].as_string() == "muse_ws",
-            ).values(context_refs=[], status="queued", updated_at=utc_now()))
-            if res.rowcount:
-                await session.execute(delete(Delivery).where(Delivery.task_id == task_id))
+        async with self._write_session() as session:
+            row = await session.get(Task, task_id)
+            if (
+                row is None
+                or row.to_agent != "muse"
+                or row.status != "dispatched"
+                or not row.context_refs
+                or row.context_refs[0] != "muse_ws"
+            ):
+                return False
+            row.context_refs = [r for r in row.context_refs if r != "muse_ws"]
+            row.status = "queued"
+            row.updated_at = utc_now()
+            await session.execute(delete(Delivery).where(Delivery.task_id == task_id))
             await session.commit()
-            return res.rowcount == 1
+            return True
 
     async def get_task(self, task_id: str) -> TaskRead | None:
         """Fetch a task by UUID."""
