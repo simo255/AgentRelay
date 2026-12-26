@@ -37,14 +37,22 @@ def create_engine_and_sessionmaker(
     _ensure_sqlite_parent_dir(database_url)
     options = {}
     if database_url.startswith("sqlite") and ":memory:" not in database_url:
-        # SQLite writes one message at a time. Several connections only compete for its lock.
-        options = {"pool_size": 1, "max_overflow": 0}
+        # Bounded pool lets WAL readers run concurrently alongside a writer.
+        options = {"pool_size": 5, "max_overflow": 5}
     engine = create_async_engine(database_url, echo=False, future=True, **options)
     if options:
         @event.listens_for(engine.sync_engine, "connect")
-        def use_wal(connection, _record) -> None:
-            # Fewer disk writes per commit, and still safe after a power cut.
-            connection.execute("PRAGMA journal_mode=WAL").close()
+        def configure_sqlite(connection, _record) -> None:
+            # WAL + NORMAL sync keep commits fast and crash-safe while busy_timeout
+            # serializes concurrent writers cleanly.
+            cursor = connection.cursor()
+            try:
+                cursor.execute("PRAGMA journal_mode=WAL")
+                cursor.execute("PRAGMA synchronous=NORMAL")
+                cursor.execute("PRAGMA busy_timeout=5000")
+                cursor.execute("PRAGMA temp_store=MEMORY")
+            finally:
+                cursor.close()
     session_factory = async_sessionmaker(
         bind=engine,
         class_=AsyncSession,
