@@ -1,11 +1,12 @@
 """Async CRUD repository for AgentRelay."""
 
-from collections.abc import Collection
+from collections.abc import AsyncIterator, Collection
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -20,9 +21,18 @@ class AgentRelayRepository:
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
         self._session_factory = session_factory
 
+    @asynccontextmanager
+    async def _write_session(self) -> AsyncIterator[AsyncSession]:
+        """Acquire SQLite's write lock upfront to prevent mid-transaction lock upgrades."""
+        async with self._session_factory() as session:
+            bind = session.bind
+            if bind is not None and bind.dialect.name == "sqlite":
+                await session.execute(text("BEGIN IMMEDIATE"))
+            yield session
+
     async def seed_default_agents(self) -> None:
         """Ensure the core agents exist in the database."""
-        async with self._session_factory() as session:
+        async with self._write_session() as session:
             for spec in AGENTS.values():
                 existing = await session.get(Agent, spec.id)
                 if existing is None:
@@ -53,14 +63,13 @@ class AgentRelayRepository:
 
     async def touch_agent(self, agent_id: str, status: str = "online") -> AgentRead | None:
         """Update agent last_seen_at and status."""
-        async with self._session_factory() as session:
+        async with self._write_session() as session:
             row = await session.get(Agent, agent_id)
             if row is None:
                 return None
             row.status = status
             row.last_seen_at = utc_now()
             await session.commit()
-            await session.refresh(row)
             return AgentRead.model_validate(row)
 
     async def create_task(
@@ -93,7 +102,6 @@ class AgentRelayRepository:
             )
             session.add(row)
             await session.commit()
-            await session.refresh(row)
             return TaskRead.model_validate(row)
 
     async def claim_muse(self, task_id: str) -> bool:
@@ -230,7 +238,7 @@ class AgentRelayRepository:
         error_message: str | None = None,
     ) -> TaskRead | None:
         """Update task status and optional result/error."""
-        async with self._session_factory() as session:
+        async with self._write_session() as session:
             row = await session.get(Task, task_id)
             if row is None:
                 return None
@@ -241,7 +249,6 @@ class AgentRelayRepository:
                 row.error_message = error_message
             row.updated_at = utc_now()
             await session.commit()
-            await session.refresh(row)
             return TaskRead.model_validate(row)
 
     async def transition_task_status(
@@ -266,17 +273,17 @@ class AgentRelayRepository:
                 update(Task)
                 .where(Task.id == task_id, Task.status.in_(list(allowed_from)))
                 .values(**values)
+                .returning(Task)
             )
-            res = await session.execute(stmt)
-            if (res.rowcount or 0) == 0:
+            row = (await session.execute(stmt)).scalar_one_or_none()
+            if row is None:
                 await session.rollback()
                 return None
             if new_status in {"completed", "failed"}:
                 # Nothing is left to deliver.
                 await session.execute(delete(Delivery).where(Delivery.task_id == task_id))
             await session.commit()
-            row = await session.get(Task, task_id)
-            return TaskRead.model_validate(row) if row else None
+            return TaskRead.model_validate(row)
 
     async def add_delivery(
         self, task_id: str, kind: str, due_at: datetime | None = None
@@ -374,7 +381,6 @@ class AgentRelayRepository:
             )
             session.add(row)
             await session.commit()
-            await session.refresh(row)
             return EventLogRead.model_validate(row)
 
     async def last_alert(self, key: str) -> datetime | None:
