@@ -258,7 +258,7 @@ async def test_dispatch_refuses_other_sites(client, site, status):
                 "X-Forwarded-Host": "relay.example.com",
                 "Origin": "https://relay.example.com",
             },
-            200,
+            403,  # Forwarded headers require an explicitly trusted proxy.
         ),
         (
             {
