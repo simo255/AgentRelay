@@ -321,7 +321,10 @@ async def test_channel_continuity_through_gateway_restart(app_instance, relay, o
                 await tools.group_history(task3, turn3)
             await finish(task3, "Private answer")
             assert len(sent) == 2
-            assert "Take the train" not in path.read_text()
+            persisted = "".join(
+                p.read_text(encoding="utf-8") for p in gateway.store.sessions_dir.glob("*.json")
+            )
+            assert persisted and "Take the train" not in persisted
     finally:
         for pending in list(gateway._inflight_prompts.values()):
             pending.cancel()
@@ -745,7 +748,10 @@ async def test_openbot_channel_delegation(app_instance, relay, openbot, tmp_path
             await wait_for(finished)
             with pytest.raises(ToolError):
                 await tools.group_history(task, turn)
-            assert "requestMessageId" not in (tmp_path / "s.json").read_text()
+            persisted = "".join(
+                p.read_text(encoding="utf-8") for p in gateway.store.sessions_dir.glob("*.json")
+            )
+            assert persisted and "requestMessageId" not in persisted
     finally:
         current_principal.reset(login)
 
