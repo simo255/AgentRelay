@@ -291,3 +291,87 @@ async def test_muse_gateway_is_locked_to_muse(client):
                                  "params": {"sessionId": sid, "modelId": target}}, client)
         assert ("error" in sent[-1]) is refused
     assert gw.store.get(sid).target_agent == "muse"
+
+
+async def test_task_ops_do_not_stall_during_execute_ipc(pair):
+    router, _, broker, connect = pair
+
+    async def start_execute_ipc(op="list_bots", args=None):
+        b, r, w = await registered(connect)
+        if op == "coordinate":
+            inflight = asyncio.create_task(broker.coordinate(b.task, b.turn, args or {}))
+        else:
+            inflight = asyncio.create_task(broker.list_bots(b.task, b.turn))
+        assert await roster.receive(r) == prepare(b, op, args)
+        await roster.send(w, {"ready": b.turn})
+        assert await roster.receive(r) == {"execute": b.turn}
+        return b, r, w, inflight
+
+    # 1. steer_task and report_progress complete while execute IPC reply is still held open.
+    b, r, w, inflight = await start_execute_ipc()
+    release_reply = asyncio.Event()
+
+    async def gated_reply():
+        await release_reply.wait()
+        await roster.send(
+            w,
+            {
+                "turn": b.turn,
+                "result": {"bots": [{"name": b.thread, "id": "123", "description": "no forward"}]},
+            },
+        )
+
+    replier = asyncio.create_task(gated_reply())
+    try:
+        steered = await asyncio.wait_for(router.steer_task(b.task, "follow up"), timeout=1.0)
+        assert steered is True
+        assert not inflight.done()
+
+        reported = await asyncio.wait_for(
+            router.report_progress(b.task, "dots", "working"), timeout=1.0
+        )
+        assert reported is True
+        assert not inflight.done()
+
+        release_reply.set()
+        result = await asyncio.wait_for(inflight, timeout=1.0)
+        assert result["bots"] == [{"id": "123", "name": "private"}]
+    finally:
+        release_reply.set()
+        await replier
+
+    # 2. cancel_task and submit_task complete while execute IPC reply is still held open, and
+    #    the in-flight execute call fails post-IPC validate(), closes the channel, and raises
+    #    PermissionError (DENIED for non-coordinate, UNCERTAIN for coordinate).
+    cases = [
+        ("cancel", "list_bots", {}, {"bots": []}, roster.DENIED),
+        ("submit", "list_bots", {}, {"bots": []}, roster.DENIED),
+        (
+            "cancel",
+            "coordinate",
+            {"bot_ids": ["codex"], "message": "Go"},
+            {"receipts": []},
+            roster.UNCERTAIN,
+        ),
+        (
+            "submit",
+            "coordinate",
+            {"bot_ids": ["codex"], "message": "Go"},
+            {"receipts": []},
+            roster.UNCERTAIN,
+        ),
+    ]
+    for action, op, args, payload, expected_msg in cases:
+        b, r, w, inflight = await start_execute_ipc(op, args)
+        if action == "cancel":
+            await asyncio.wait_for(router.cancel_task(b.task), timeout=1.0)
+        else:
+            await asyncio.wait_for(router.submit_task(b.task, "dots", "done"), timeout=1.0)
+        assert not inflight.done()
+
+        await roster.send(w, {"turn": b.turn, "result": payload})
+        with pytest.raises(PermissionError) as exc_info:
+            await asyncio.wait_for(inflight, timeout=1.0)
+        assert str(exc_info.value) == expected_msg
+        assert await asyncio.wait_for(r.read(), timeout=1.0) == b""
+

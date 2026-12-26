@@ -289,17 +289,18 @@ class RosterBroker:
                         return {"error": str(ready.get("error"))}
                     if ready != {"ready": turn}:
                         raise PermissionError(DENIED)
-                    # Serialize the final authorization with submit/cancel, not proxy startup.
+                    # Serialize authorization checks with submit/cancel, not remote IPC.
                     async with self.router._get_task_lock(ch.binding.task):
                         await self.validate(ch)
-                        started = True
-                        await send(ch.writer, {"execute": turn})
-                        reply = await receive(ch.reader)
+                    started = True
+                    await send(ch.writer, {"execute": turn})
+                    reply = await receive(ch.reader)
+                    async with self.router._get_task_lock(ch.binding.task):
                         await self.validate(ch)
-                        if reply.get("turn") != turn or not isinstance(reply.get("result"), dict):
-                            raise PermissionError(DENIED)
-                        logger.info("Native %s scope=%s", op, scope)
-                        return reply["result"]
+                    if reply.get("turn") != turn or not isinstance(reply.get("result"), dict):
+                        raise PermissionError(DENIED)
+                    logger.info("Native %s scope=%s", op, scope)
+                    return reply["result"]
             except Exception:
                 ch.writer.close()
                 logger.warning("Native %s unavailable scope=%s", op, scope)
