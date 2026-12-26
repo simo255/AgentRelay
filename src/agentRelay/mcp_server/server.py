@@ -41,6 +41,44 @@ from agentRelay.mcp_server.events import MCPEventManager
 logger = logging.getLogger(__name__)
 
 FILE_RULE = "To give the user a file or image, call file_send with this task_id before task_submit."
+_BASE64_PREFIX_RE = re.compile(r"\A\s*data:[^,]*,")
+_BASE64_CHUNK_CHARS = 64 * 1024
+
+
+def _decode_base64(base64_data: str) -> bytes:
+    """Strip optional data URI prefix/whitespace, enforce max encoded size, and decode in chunks."""
+    max_encoded = ((MAX_FILE_BYTES + 2) // 3) * 4
+    match = _BASE64_PREFIX_RE.match(base64_data)
+    start = match.end() if match else 0
+    parts: list[str] = []
+    total_len = 0
+    for i in range(start, len(base64_data), _BASE64_CHUNK_CHARS):
+        cleaned = "".join(base64_data[i : i + _BASE64_CHUNK_CHARS].split())
+        if cleaned:
+            total_len += len(cleaned)
+            if total_len > max_encoded:
+                raise ValueError(TOO_LARGE)
+            parts.append(cleaned)
+    out = bytearray()
+    carry = ""
+    saw_padding = False
+    for part in parts:
+        buf = carry + part
+        usable = (len(buf) // 4) * 4
+        if usable:
+            if saw_padding:
+                raise ValueError("base64_data is not valid base64")
+            block = buf[:usable]
+            try:
+                out += base64.b64decode(block, validate=True)
+            except ValueError:
+                raise ValueError("base64_data is not valid base64") from None
+            if block.endswith("="):
+                saw_padding = True
+        carry = buf[usable:]
+    if carry:
+        raise ValueError("base64_data is not valid base64")
+    return bytes(out)
 
 
 @dataclass
@@ -497,11 +535,7 @@ def create_mcp_server(
         elif text:
             contents = [(name, text.encode())]
         else:
-            raw = re.sub(r"\A\s*data:[^,]*,|\s", "", base64_data)
-            try:
-                contents = [(name, base64.b64decode(raw, validate=True))]
-            except ValueError:
-                raise ValueError("base64_data is not valid base64") from None
+            contents = [(name, await asyncio.to_thread(_decode_base64, base64_data))]
         if not all(data for _, data in contents):
             raise ValueError("The file is empty")
         if any(len(data) > MAX_FILE_BYTES for _, data in contents):
