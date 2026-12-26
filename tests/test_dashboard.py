@@ -169,6 +169,7 @@ async def test_setup_shows_the_address_in_use(client):
 
 
 async def _post(client, path, **kwargs):
+    kwargs.setdefault("headers", {"Sec-Fetch-Site": "same-origin"})
     return await client.post("/ui/" + path, auth=("test-ui-user", "test-admin-password"), **kwargs)
 
 
@@ -230,6 +231,116 @@ async def test_dispatch_refuses_other_sites(client, site, status):
         data={"from_agent": "mausbot", "to_agent": "duet", "title": "T", "instructions": "I"},
     )
     assert response.status_code == status
+
+
+@pytest.mark.parametrize(
+    "headers, expected",
+    [
+        ({}, 403),
+        ({"Sec-Fetch-Site": "same-site"}, 403),
+        ({"Sec-Fetch-Site": "none"}, 403),
+        ({"Sec-Fetch-Site": ""}, 403),
+        ({"Sec-Fetch-Site": "cross-site", "Origin": "http://testserver"}, 403),
+        ({"Origin": "https://other.example.invalid"}, 403),
+        ({"Origin": "null"}, 403),
+        ({"Origin": "https://other.example.invalid", "Referer": "http://testserver/ui"}, 403),
+        ({"Origin": "http://testserver/evil"}, 403),
+        ({"Referer": "https://other.example.invalid/page"}, 403),
+        ({"Referer": "not-a-url"}, 403),
+        ({"Origin": "http://testserver"}, 200),
+        ({"Origin": "http://testserver:80"}, 200),
+        ({"Referer": "http://testserver/ui#x/1"}, 200),
+        (
+            {
+                "X-Forwarded-Proto": "https",
+                "X-Forwarded-Host": "relay.example.com",
+                "Origin": "https://relay.example.com",
+            },
+            200,
+        ),
+        (
+            {
+                "X-Forwarded-Proto": "https",
+                "X-Forwarded-Host": "relay.example.com",
+                "Origin": "http://relay.example.com",
+            },
+            403,
+        ),
+    ],
+)
+async def test_ui_csrf_fail_closed_headers(client, headers, expected):
+    response = await client.post(
+        "/ui/dispatch",
+        auth=("test-ui-user", "test-admin-password"),
+        headers=headers,
+        data={"from_agent": "mausbot", "to_agent": "duet", "title": "T", "instructions": "I"},
+    )
+    assert response.status_code == expected
+
+
+async def test_ui_csrf_blocks_cross_origin_across_all_mutation_routes(client, app_instance):
+    auth = ("test-ui-user", "test-admin-password")
+    task, _ = await app_instance.state.router.assign_task(
+        "mausbot", "duet", "Baseline", "Hello", notify_origin=False
+    )
+    bad_headers = {"Origin": "https://other.example.invalid"}
+    good_headers = {"Origin": "http://testserver"}
+
+    # Cross-origin without Sec-Fetch-Site must be rejected on all three endpoints.
+    r_dispatch = await client.post(
+        "/ui/dispatch",
+        auth=auth,
+        headers=bad_headers,
+        data={
+            "from_agent": "mausbot",
+            "to_agent": "duet",
+            "title": "csrf-dispatch-check",
+            "instructions": "inert-test",
+        },
+    )
+    assert r_dispatch.status_code == 403
+    r_stop = await client.post(f"/ui/stop/{task.id}", auth=auth, headers=bad_headers)
+    assert r_stop.status_code == 403
+    r_again = await client.post(
+        f"/ui/again/{task.id}",
+        auth=auth,
+        headers=bad_headers,
+        data={"title": "csrf-again-check", "instructions": "inert-test"},
+    )
+    assert r_again.status_code == 403
+
+    # Missing all origin headers with Basic auth must also be rejected.
+    assert (await client.post(f"/ui/stop/{task.id}", auth=auth)).status_code == 403
+    assert (
+        await client.post(f"/ui/again/{task.id}", auth=auth, data=MESSAGE)
+    ).status_code == 403
+
+    # Same-origin Origin header without Sec-Fetch-Site succeeds on all three endpoints.
+    ok_dispatch = await client.post(
+        "/ui/dispatch",
+        auth=auth,
+        headers=good_headers,
+        data={"from_agent": "mausbot", "to_agent": "duet", "title": "T", "instructions": "I"},
+    )
+    assert ok_dispatch.status_code == 200
+    ok_stop = await client.post(f"/ui/stop/{task.id}", auth=auth, headers=good_headers)
+    assert ok_stop.status_code == 200
+    ok_again = await client.post(
+        f"/ui/again/{task.id}", auth=auth, headers=good_headers, data=MESSAGE
+    )
+    assert ok_again.status_code == 200
+
+
+async def test_ui_csrf_allows_non_browser_admin_bearer(client):
+    admin_headers = {"Authorization": "Bearer test-secret-token"}
+    data = {"from_agent": "mausbot", "to_agent": "duet", "title": "T", "instructions": "I"}
+    assert (await client.post("/ui/dispatch", headers=admin_headers, data=data)).status_code == 200
+    cross = await client.post(
+        "/ui/dispatch",
+        headers={**admin_headers, "Sec-Fetch-Site": "cross-site"},
+        data=data,
+    )
+    assert cross.status_code == 403
 
 
 def test_generated_docs_are_current():
