@@ -817,7 +817,8 @@ class ACPGateway:
                 if session_id in self._inflight_prompts:
                     await self._emit_text_chunk(
                         session_id,
-                        "⚠️ Wait for the current Gemini turn to finish before starting a new conversation.",
+                        "⚠️ Wait for the current Gemini turn to finish "
+                        "before starting a new conversation.",
                     )
                     await self._reply(req_id, {"stopReason": "end_turn"})
                     return

@@ -135,7 +135,14 @@ def extract_attachments(prompt: Any) -> list[Attachment]:
             mime = str(block.get("mimeType") or "image/png").split(";")[0].strip().lower()
             uri = str(block.get("uri") or "")
             raw_name = str(block.get("name") or _name_from_uri(uri, "image"))
-            found.append(Attachment(name=safe_name(named(raw_name, mime)), mime_type=mime, data=raw, uri=uri))
+            found.append(
+                Attachment(
+                    name=safe_name(named(raw_name, mime)),
+                    mime_type=mime,
+                    data=raw,
+                    uri=uri,
+                )
+            )
 
         elif btype == "resource":
             res = block.get("resource")

@@ -95,7 +95,9 @@ async def test_upload_inbound_file_admin_only(client: httpx.AsyncClient, app_ins
     exp_url = exp.json()["url"]
     exp_token = exp_url.rsplit("/", 2)[-2]
     meta_path = app_instance.state.files.root / exp_token / ".meta"
-    meta_path.write_text(json.dumps({"expires": time.time() - 5, "reads_left": 3}), encoding="utf-8")
+    meta_path.write_text(
+        json.dumps({"expires": time.time() - 5, "reads_left": 3}), encoding="utf-8"
+    )
     assert (await client.get(exp_url)).status_code == 404
     assert not (app_instance.state.files.root / exp_token).exists()
 
@@ -120,7 +122,10 @@ async def test_extract_and_format_all_attachment_types(tmp_path: Path) -> None:
             "type": "resource",
             "resource": {
                 "uri": "file:///docs/report.docx",
-                "mimeType": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "mimeType": (
+                    "application/vnd.openxmlformats-officedocument"
+                    ".wordprocessingml.document"
+                ),
                 "blob": base64.b64encode(docx_bytes).decode(),
             },
         },
@@ -168,7 +173,10 @@ async def test_extract_and_format_all_attachment_types(tmp_path: Path) -> None:
 async def test_large_text_attachment_is_truncated() -> None:
     big_text = "A" * (MAX_INLINE_CHARS + 500)
     attachments = extract_attachments([
-        {"type": "resource", "resource": {"name": "big.txt", "mimeType": "text/plain", "text": big_text}}
+        {
+            "type": "resource",
+            "resource": {"name": "big.txt", "mimeType": "text/plain", "text": big_text},
+        }
     ])
 
     async def fake_upload(name: str, _mime: str, _data: bytes) -> dict[str, Any]:
@@ -341,7 +349,10 @@ def test_gemini_scotty_upload_and_send_attachments() -> None:
                         "phase": "COMPLETED",
                         "conversationId": "c_img",
                         "turn": {
-                            "currentTurnIdentifiers": {"conversationId": "c_img", "requestId": "r1"},
+                            "currentTurnIdentifiers": {
+                                "conversationId": "c_img",
+                                "requestId": "r1",
+                            },
                             "response": {
                                 "selectedResponseId": "rc1",
                                 "modelResponses": [

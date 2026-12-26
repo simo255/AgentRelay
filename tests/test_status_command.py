@@ -76,7 +76,11 @@ async def test_status_command_emits_usage_update_for_muse(
         client,
     )
     updates = [m for m in sent if m.get("method") == "session/update"]
-    usage = [u["params"]["update"] for u in updates if u["params"]["update"]["sessionUpdate"] == "usage_update"]
+    usage = [
+        u["params"]["update"]
+        for u in updates
+        if u["params"]["update"]["sessionUpdate"] == "usage_update"
+    ]
     assert usage == [{"sessionUpdate": "usage_update", "used": 68, "size": 100}]
     text = sent[-2]["params"]["update"]["content"]["text"]
     assert "Meta Muse" in text

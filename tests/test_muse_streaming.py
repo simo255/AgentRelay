@@ -97,7 +97,11 @@ async def test_gateway_streams_muse_without_duplicating_exact_or_suffix(
     async def run_case(req_id: int, streamed_parts: list[str], final_text: str) -> list[str]:
         before = len(sent)
         await gw.handle_message(
-            {"id": req_id, "method": "session/prompt", "params": {"sessionId": sid, "prompt": "Go"}},
+            {
+                "id": req_id,
+                "method": "session/prompt",
+                "params": {"sessionId": sid, "prompt": "Go"},
+            },
             client,
         )
         await asyncio.sleep(0.1)

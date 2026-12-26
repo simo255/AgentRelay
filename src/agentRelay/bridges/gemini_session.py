@@ -47,7 +47,7 @@ def thread_path(path):
 
 
 def threads_path(path):
-    """Isolated per-chat Gemini discussions, next to the session file so a new sign-in keeps them."""
+    """Isolated per-chat Gemini discussions, kept next to the session file across sign-ins."""
     return Path(path).with_suffix(".threads.json")
 
 
