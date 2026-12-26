@@ -586,3 +586,158 @@ async def test_stopping_gemini_warns_in_the_chat(
     page = await client.get(f"/ui/partials/exchange/{task.id}", auth=(
         "test-ui-user", "test-admin-password"))
     assert page.status_code == 200 and "Gemini phone app" in page.text
+
+
+async def test_gemini_acp_sessions_use_isolated_thread_keys(
+    client: httpx.AsyncClient, app_instance, tmp_path: Path
+) -> None:
+    from agentRelay.bridges.gemini_bridge import GeminiDirect
+
+    router = app_instance.state.router
+    direct = router.gemini_direct = GeminiDirect(router, str(tmp_path / "session.json"))
+    direct.session_path.write_text("{}", encoding="utf-8")
+    router.bridges["gemini"].direct = direct
+    seen_threads: list[tuple[str, str | None]] = []
+
+    def fake_deliver(prompt: str, thread_key: str | None = None) -> str:
+        seen_threads.append((prompt, thread_key))
+        return f"Reply for {thread_key}"
+
+    direct._deliver = fake_deliver
+    sent: list[dict[str, Any]] = []
+
+    async def writer(obj: dict[str, Any]) -> None:
+        sent.append(obj)
+
+    gw = ACPGateway(
+        base_url="http://testserver", token="test-secret-token", default_target="gemini",
+        timeout_sec=30, session_store=ACPSessionStore(tmp_path / "acp.json"), write_line=writer,
+    )
+    await gw.handle_message({"id": 1, "method": "session/new", "params": {}}, client)
+    sid1 = sent[-1]["result"]["sessionId"]
+    await gw.handle_message({"id": 2, "method": "session/new", "params": {}}, client)
+    sid2 = sent[-1]["result"]["sessionId"]
+
+    for req_id, sid, text in ((3, sid1, "Hello A"), (4, sid2, "Hello B"), (5, sid1, "Again A")):
+        await gw.handle_message({"id": req_id, "method": "session/prompt", "params": {
+            "sessionId": sid, "prompt": [{"type": "text", "text": text}]}}, client)
+        await asyncio.gather(*gw._inflight_prompts.values(), return_exceptions=True)
+
+    assert seen_threads == [
+        ("Hello A", f"acp:{sid1}"),
+        ("Hello B", f"acp:{sid2}"),
+        ("Again A", f"acp:{sid1}"),
+    ]
+
+
+async def test_gemini_new_command_resets_thread_and_persists_generation(
+    client: httpx.AsyncClient, app_instance, tmp_path: Path
+) -> None:
+    from agentRelay.bridges.gemini_bridge import GeminiDirect
+
+    router = app_instance.state.router
+    direct = router.gemini_direct = GeminiDirect(router, str(tmp_path / "session.json"))
+    direct.session_path.write_text("{}", encoding="utf-8")
+    router.bridges["gemini"].direct = direct
+    seen_threads: list[tuple[str, str | None]] = []
+
+    def fake_deliver(prompt: str, thread_key: str | None = None) -> str:
+        seen_threads.append((prompt, thread_key))
+        return "OK"
+
+    direct._deliver = fake_deliver
+    sent: list[dict[str, Any]] = []
+
+    async def writer(obj: dict[str, Any]) -> None:
+        sent.append(obj)
+
+    sessions_path = tmp_path / "acp.json"
+    gw = ACPGateway(
+        base_url="http://testserver", token="test-secret-token", default_target="gemini",
+        timeout_sec=30, session_store=ACPSessionStore(sessions_path), write_line=writer,
+    )
+    await gw.handle_message({"id": 1, "method": "session/new", "params": {}}, client)
+    sid = sent[-1]["result"]["sessionId"]
+
+    # First turn uses initial thread key
+    await gw.handle_message({"id": 2, "method": "session/prompt", "params": {
+        "sessionId": sid, "prompt": [{"type": "text", "text": "First"}]}}, client)
+    await asyncio.gather(*gw._inflight_prompts.values(), return_exceptions=True)
+
+    # /new alone resets thread generation and clears history
+    await gw.handle_message({"id": 3, "method": "session/prompt", "params": {
+        "sessionId": sid, "prompt": [{"type": "text", "text": "/new"}]}}, client)
+    assert "Started a new Gemini conversation" in sent[-2]["params"]["update"]["content"]["text"]
+    assert sent[-1]["result"]["stopReason"] == "end_turn"
+    reloaded = ACPSessionStore(sessions_path).get(sid)
+    assert reloaded is not None and reloaded.thread_generation == 1 and reloaded.history == []
+
+    # /new <prompt> resets again and immediately sends on :g2
+    await gw.handle_message({"id": 4, "method": "session/prompt", "params": {
+        "sessionId": sid, "prompt": [{"type": "text", "text": "/new Fresh start"}]}}, client)
+    await asyncio.gather(*gw._inflight_prompts.values(), return_exceptions=True)
+
+    assert seen_threads == [
+        ("First", f"acp:{sid}"),
+        ("Fresh start", f"acp:{sid}:g2"),
+    ]
+
+
+async def test_gemini_new_command_waits_when_turn_in_flight(
+    client: httpx.AsyncClient, app_instance, tmp_path: Path
+) -> None:
+    from agentRelay.bridges.gemini_bridge import GeminiDirect
+
+    router = app_instance.state.router
+    direct = router.gemini_direct = GeminiDirect(router, str(tmp_path / "session.json"))
+    direct.session_path.write_text("{}", encoding="utf-8")
+    router.bridges["gemini"].direct = direct
+    started, release = threading.Event(), threading.Event()
+
+    def slow_deliver(prompt: str, thread_key: str | None = None) -> str:
+        started.set()
+        release.wait(5)
+        return "done"
+
+    direct._deliver = slow_deliver
+    sent: list[dict[str, Any]] = []
+
+    async def writer(obj: dict[str, Any]) -> None:
+        sent.append(obj)
+
+    gw = ACPGateway(
+        base_url="http://testserver", token="test-secret-token", default_target="gemini",
+        timeout_sec=30, session_store=ACPSessionStore(tmp_path / "acp.json"), write_line=writer,
+    )
+    await gw.handle_message({"id": 1, "method": "session/new", "params": {}}, client)
+    sid = sent[-1]["result"]["sessionId"]
+    await gw.handle_message({"id": 2, "method": "session/prompt", "params": {
+        "sessionId": sid, "prompt": [{"type": "text", "text": "Working"}]}}, client)
+    try:
+        assert await asyncio.to_thread(started.wait, 5)
+        await gw.handle_message({"id": 3, "method": "session/prompt", "params": {
+            "sessionId": sid, "prompt": [{"type": "text", "text": "/new"}]}}, client)
+        assert "Wait for the current Gemini turn" in sent[-2]["params"]["update"]["content"]["text"]
+        assert gw.store.get(sid).thread_generation == 0
+    finally:
+        release.set()
+        await asyncio.gather(*gw._inflight_prompts.values(), return_exceptions=True)
+
+
+async def test_non_admin_cannot_set_thread_key(client: httpx.AsyncClient, app_instance) -> None:
+    resp = await client.post(
+        "/api/tasks",
+        headers={"Authorization": "Bearer dots-only-token"},
+        json={
+            "from_agent": "dots",
+            "to_agent": "gemini",
+            "title": "Spoof",
+            "instructions": "Hello",
+            "thread_key": "acp:victim-session",
+            "wake_target": False,
+        },
+    )
+    assert resp.status_code == 201
+    task_id = resp.json()["task"]["id"]
+    task = await app_instance.state.router.repository.get_task(task_id)
+    assert task is not None and task.thread_key is None

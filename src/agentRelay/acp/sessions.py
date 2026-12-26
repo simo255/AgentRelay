@@ -37,6 +37,7 @@ class ACPSession:
     updated_at: float = field(default_factory=time.time)
     group_key: str = ""
     group_name: str = ""
+    thread_generation: int = 0
 
     def __setattr__(self, name: str, value: Any) -> None:
         object.__setattr__(self, name, value)
@@ -82,6 +83,7 @@ def _session_to_dict(session: ACPSession) -> dict[str, Any]:
         "updated_at": session.updated_at,
         "group_key": session.group_key,
         "group_name": session.group_name,
+        "thread_generation": session.thread_generation,
     }
 
 
@@ -108,6 +110,7 @@ def _parse_session(item: dict[str, Any], now: float) -> ACPSession | None:
         updated_at=float(item.get("updated_at") or now),
         group_key=str(item.get("group_key") or ""),
         group_name=str(item.get("group_name") or ""),
+        thread_generation=max(0, int(item.get("thread_generation") or 0)),
     )
 
 

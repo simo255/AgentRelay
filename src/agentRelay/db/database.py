@@ -102,6 +102,8 @@ async def init_db(
                 )
             if "app" not in col_names:
                 await conn.execute(text("ALTER TABLE tasks ADD COLUMN app VARCHAR(32)"))
+            if "thread_key" not in col_names:
+                await conn.execute(text("ALTER TABLE tasks ADD COLUMN thread_key VARCHAR(128)"))
             if "notify_origin" not in col_names:
                 await conn.execute(
                     text(

@@ -1,5 +1,6 @@
 """Pydantic v2 schemas for AgentRelay."""
 
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
@@ -7,6 +8,8 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
 
 from agentRelay.core.apps import OTHER_APPS
+
+_THREAD_KEY_RE = re.compile(r"^[A-Za-z0-9:._-]{1,128}$")
 
 ConnectionMode = Literal["mcp_push", "mcp_pull", "local_hub"]
 AgentStatus = Literal["active", "ready", "asleep", "disconnected"]
@@ -45,12 +48,20 @@ class TaskCreate(BaseModel):
     notify_origin: bool = True
     # The chat app, when it is not OpenMausBot.
     app: str | None = None
+    thread_key: str | None = Field(default=None, max_length=128)
 
     @field_validator("app")
     @classmethod
     def _known_app(cls, value: str | None) -> str | None:
         if value is not None and value not in OTHER_APPS:
             raise ValueError(f"Unknown app. Must be one of: {sorted(OTHER_APPS)}")
+        return value
+
+    @field_validator("thread_key")
+    @classmethod
+    def _valid_thread_key(cls, value: str | None) -> str | None:
+        if value is not None and not _THREAD_KEY_RE.fullmatch(value):
+            raise ValueError("Invalid thread_key")
         return value
 
 
@@ -68,6 +79,7 @@ class TaskRead(BaseModel):
     notify_origin: bool = True
     # Agents and the dashboard see it as from_agent. The code keeps "mausbot" for every chat app.
     app: str | None = Field(default=None, exclude=True)
+    thread_key: str | None = Field(default=None, exclude=True)
     context_refs: list[str] = Field(default_factory=list, exclude=True)
     status: str
     result: str | None = None

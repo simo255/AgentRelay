@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -34,6 +35,14 @@ RECONNECT_DELAY = 2.0
 # An update restarts the server in a few seconds.
 RESTART_WAIT_SEC = 20.0
 CLEANUP_EVERY_SEC = 86400
+
+
+def _thread_key(session: ACPSession) -> str:
+    base = f"group:{session.group_key}" if session.group_key else f"acp:{session.session_id}"
+    key = f"{base}:g{session.thread_generation}" if session.thread_generation > 0 else base
+    if len(key) > 128:
+        return f"acp:{hashlib.sha256(key.encode('utf-8')).hexdigest()[:32]}"
+    return key
 
 
 def _config_options(current_target: str, locked: bool = False) -> list[dict[str, Any]]:
@@ -173,6 +182,7 @@ class ACPGateway:
             "instructions": prompt_text,
             "wake_target": wake,
             "notify_origin": False,
+            "thread_key": _thread_key(session),
         }
         if self.app:
             payload["app"] = self.app
@@ -375,6 +385,16 @@ class ACPGateway:
                         "sessionUpdate": "available_commands_update",
                         "availableCommands": [{"name": "steer", "description": "Update this turn",
                                                "input": {"hint": "Correction"}}],
+                    }},
+                })
+            elif session.target_agent == "gemini":
+                await self._send({
+                    "jsonrpc": "2.0", "method": "session/update",
+                    "params": {"sessionId": session.session_id, "update": {
+                        "sessionUpdate": "available_commands_update",
+                        "availableCommands": [
+                            {"name": "new", "description": "Start a new Gemini conversation"}
+                        ],
                     }},
                 })
             progress = asyncio.create_task(
@@ -594,6 +614,26 @@ class ACPGateway:
             if session.target_agent == "dots" and user_text.split(maxsplit=1)[0] == "/steer":
                 await self._steer(client, session, req_id, user_text[6:].strip())
                 return
+
+            parts = user_text.split(maxsplit=1)
+            if session.target_agent == "gemini" and parts[0] == "/new":
+                if session_id in self._inflight_prompts:
+                    await self._emit_text_chunk(
+                        session_id,
+                        "⚠️ Wait for the current Gemini turn to finish before starting a new conversation.",
+                    )
+                    await self._reply(req_id, {"stopReason": "end_turn"})
+                    return
+                session.thread_generation += 1
+                session.history.clear()
+                await self.store.save_async(session_id)
+                if len(parts) == 1 or not parts[1].strip():
+                    await self._emit_text_chunk(
+                        session_id, "✨ Started a new Gemini conversation."
+                    )
+                    await self._reply(req_id, {"stopReason": "end_turn"})
+                    return
+                user_text = parts[1].strip()
 
             queue = self._queues.setdefault(session_id, deque())
             queue.append((req_id, user_text))

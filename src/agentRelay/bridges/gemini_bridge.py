@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import re
 import time
@@ -109,21 +110,38 @@ class GeminiDirect:
             job.cancel()
         await asyncio.gather(*jobs, return_exceptions=True)
 
-    def _deliver_once(self, prompt):
-        with open_session(self.session_path) as (client, session):
+    def _deliver_once(self, prompt, thread_key: str | None = None):
+        ctx = (
+            open_session(self.session_path, thread_key=thread_key)
+            if thread_key
+            else open_session(self.session_path)
+        )
+        with ctx as (client, session):
             # open_session has just checked the Agent page. Loading it again only adds a wait.
             reply = send(client, session, prompt, page_checked=True)
             if reply.request and reply.response:
-                save_thread(
-                    self.session_path, reply.conversation, reply.request, reply.response
-                )
+                if thread_key:
+                    save_thread(
+                        self.session_path,
+                        reply.conversation,
+                        reply.request,
+                        reply.response,
+                        thread_key=thread_key,
+                    )
+                else:
+                    save_thread(
+                        self.session_path,
+                        reply.conversation,
+                        reply.request,
+                        reply.response,
+                    )
             else:
                 logger.warning("Gemini did not name its last message")
             return reply.text
 
-    def _deliver(self, prompt):
+    def _deliver(self, prompt, thread_key: str | None = None):
         try:
-            return self._deliver_once(prompt)
+            return self._deliver_once(prompt, thread_key=thread_key)
         except SignedOut:
             if not self.profile_path:
                 raise
@@ -133,7 +151,17 @@ class GeminiDirect:
                 self.session_path,
                 user=self.chrome_user or None,
             )
-            return self._deliver_once(prompt)
+            return self._deliver_once(prompt, thread_key=thread_key)
+
+    def _invoke_deliver(self, prompt: str, thread_key: str | None = None):
+        if thread_key is not None:
+            params = inspect.signature(self._deliver).parameters.values()
+            if any(
+                p.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+                for p in params
+            ) or len(list(params)) >= 2:
+                return self._deliver(prompt, thread_key)
+        return self._deliver(prompt)
 
     async def _approved(self, task_id, channel) -> bool:
         """Keep the turn open until Gemini contacts the other bot, or nobody approves it."""
@@ -176,8 +204,9 @@ class GeminiDirect:
                 if self.roster and self.roster.live_scope(task.id) == "private":
                     channel = self.roster.channels.get(task.id)
                 turn = channel.binding.turn if channel else None
+                thread_key = getattr(current, "thread_key", None)
                 work = asyncio.ensure_future(
-                    asyncio.to_thread(self._deliver, task_prompt(current, turn))
+                    asyncio.to_thread(self._invoke_deliver, task_prompt(current, turn), thread_key)
                 )
                 answer = without_cards(await asyncio.shield(work))
             finally:

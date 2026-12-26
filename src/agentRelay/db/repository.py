@@ -88,6 +88,7 @@ class AgentRelayRepository:
         parent_task_id: str | None = None,
         notify_origin: bool = True,
         app: str | None = None,
+        thread_key: str | None = None,
         muse_direct: bool = False,
     ) -> TaskRead:
         """Insert a new queued task."""
@@ -102,6 +103,7 @@ class AgentRelayRepository:
                 instructions=instructions,
                 notify_origin=notify_origin,
                 app=app,
+                thread_key=thread_key,
                 context_refs=["muse_ws"] if muse_direct else [],
                 status="queued",
                 created_at=now,

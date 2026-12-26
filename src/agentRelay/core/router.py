@@ -152,6 +152,7 @@ class AgentRouter:
         wake_target: bool = True,
         notify_origin: bool = True,
         app: str | None = None,
+        thread_key: str | None = None,
         caller_principal: AuthenticatedPrincipal | None = None,
         muse_private: bool = False,
     ) -> tuple[TaskRead, DispatchResult | None]:
@@ -173,6 +174,7 @@ class AgentRouter:
             parent_task_id=parent_task_id,
             notify_origin=notify_origin,
             app=app,
+            thread_key=thread_key,
             muse_direct=bool(
                 self.muse_direct and to_agent == "muse" and from_agent == "mausbot"
                 and not notify_origin

@@ -71,6 +71,7 @@ class Task(Base):
     steer_unread: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     # The chat app, when it is not OpenMausBot. Shown to agents as from_agent.
     app: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    thread_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
     notify_origin: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     status: Mapped[str] = mapped_column(String(32), index=True, default="queued", nullable=False)
     result: Mapped[str | None] = mapped_column(Text, nullable=True)

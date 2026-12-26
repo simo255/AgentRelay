@@ -38,13 +38,48 @@ SIGNATURE = re.compile(
 )
 
 
+MAX_SAVED_THREADS = 500
+
+
 def thread_path(path):
     """AgentRelay's own discussion, next to the session file so a new sign-in keeps it."""
     return Path(path).with_suffix(".thread.json")
 
 
-def load_thread(path):
+def threads_path(path):
+    """Isolated per-chat Gemini discussions, next to the session file so a new sign-in keeps them."""
+    return Path(path).with_suffix(".threads.json")
+
+
+def _read_threads(path) -> dict[str, dict]:
+    file = threads_path(path)
+    if not file.is_file():
+        return {}
+    try:
+        data = json.loads(file.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise Rejected("saved discussion unreadable") from exc
+    if not isinstance(data, dict):
+        raise Rejected("saved discussion unreadable")
+    return data
+
+
+def load_thread(path, thread_key: str | None = None):
     """Return the IDs of the last answered message, or empty ones to open a new discussion."""
+    if thread_key:
+        threads = _read_threads(path)
+        data = threads.get(thread_key)
+        if data is None:
+            return "", "", ""
+        if not isinstance(data, dict):
+            raise Rejected("saved discussion unreadable")
+        try:
+            found = data["conversation"], data["request"], data["response"]
+        except (KeyError, TypeError) as exc:
+            raise Rejected("saved discussion unreadable") from exc
+        if not all(isinstance(value, str) and value for value in found):
+            raise Rejected("saved discussion unreadable")
+        return found
     file = thread_path(path)
     if not file.is_file():
         return "", "", ""
@@ -58,10 +93,39 @@ def load_thread(path):
     return found
 
 
-def save_thread(path, conversation, request, response):
+def save_thread(path, conversation, request, response, thread_key: str | None = None):
+    if thread_key:
+        threads = _read_threads(path)
+        threads[thread_key] = {
+            "conversation": conversation,
+            "request": request,
+            "response": response,
+            "updated_at": time.time(),
+        }
+        if len(threads) > MAX_SAVED_THREADS:
+            keep = sorted(
+                threads.items(),
+                key=lambda item: float(item[1].get("updated_at") or 0.0)
+                if isinstance(item[1], dict) else 0.0,
+                reverse=True,
+            )[:MAX_SAVED_THREADS]
+            threads = dict(keep)
+        write_private_json(threads_path(path), threads)
+        return
     write_private_json(thread_path(path), {
         "conversation": conversation, "request": request, "response": response,
     })
+
+
+def delete_thread(path, thread_key: str) -> bool:
+    if not thread_key or not threads_path(path).is_file():
+        return False
+    threads = _read_threads(path)
+    if thread_key not in threads:
+        return False
+    threads.pop(thread_key, None)
+    write_private_json(threads_path(path), threads)
+    return True
 
 
 def encode_varint(value):
@@ -261,11 +325,13 @@ def _refresh(client, cookies):
 
 
 @contextmanager
-def open_session(path=SESSION_PATH):
+def open_session(path=SESSION_PATH, *, thread_key: str | None = None):
     path = Path(path)
     on_disk = _content(path)
     _, cookies, _ = load(path)
-    conversation, request, response = load_thread(path)
+    conversation, request, response = (
+        load_thread(path, thread_key=thread_key) if thread_key else load_thread(path)
+    )
     with httpx.Client(trust_env=False, headers={"User-Agent": UA}, timeout=30) as client:
         apply_cookies(client, cookies)
         refreshed, cookies, meta = _refresh(client, cookies)

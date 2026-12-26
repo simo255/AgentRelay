@@ -8,7 +8,7 @@ import pytest
 
 from agentRelay.bridges import gemini_session
 from agentRelay.bridges.gemini_bridge import GeminiDirect, task_prompt
-from agentRelay.bridges.gemini_session import save, thread_path
+from agentRelay.bridges.gemini_session import delete_thread, save, thread_path, threads_path
 from agentRelay.bridges.gemini_transport import Rejected, Session
 
 COOKIES = [
@@ -109,3 +109,56 @@ def test_the_message_comes_first_with_at_most_one_added_line():
         sent = prompt(text, "u1", sender)
         assert sent.startswith(text) and "cannot approve sensitive actions" in sent
         assert len(sent.removeprefix(text).strip().splitlines()) == 1
+
+
+def test_isolated_thread_keys_keep_separate_discussions(gemini):
+    direct = GeminiDirect(None, str(gemini.path))
+    direct._deliver("First in A", thread_key="acp:s1")
+    direct._deliver("First in B", thread_key="acp:s2")
+    direct._deliver("Second in A", thread_key="acp:s1")
+    direct._deliver("Default", thread_key=None)
+    assert gemini.chats == {
+        "c_1": ("r_3", "rc_3"),
+        "c_2": ("r_2", "rc_2"),
+        "c_4": ("r_4", "rc_4"),
+    }
+
+
+def test_a_new_sign_in_keeps_all_isolated_threads(gemini):
+    GeminiDirect(None, str(gemini.path))._deliver("Hi A", thread_key="acp:s1")
+    GeminiDirect(None, str(gemini.path))._deliver("Hi B", thread_key="acp:s2")
+    save(gemini.path, Session("new", "ctx", "sig"), COOKIES, {})
+    GeminiDirect(None, str(gemini.path))._deliver("Again A", thread_key="acp:s1")
+    GeminiDirect(None, str(gemini.path))._deliver("Again B", thread_key="acp:s2")
+    assert sorted(gemini.chats) == ["c_1", "c_2"]
+
+
+@pytest.mark.parametrize(
+    "saved",
+    [
+        "{",
+        "[]",
+        '{"acp:s1": "bad"}',
+        '{"acp:s1": {"conversation":"c","request":"","response":"r"}}',
+    ],
+)
+def test_nothing_is_sent_when_isolated_threads_file_is_unreadable(gemini, saved):
+    threads_path(gemini.path).write_text(saved)
+    with pytest.raises(Rejected, match="discussion unreadable"):
+        GeminiDirect(None, str(gemini.path))._deliver("Hi", thread_key="acp:s1")
+    assert not gemini.sent
+
+
+def test_delete_thread_resets_only_that_key(gemini):
+    direct = GeminiDirect(None, str(gemini.path))
+    direct._deliver("Hi A", thread_key="acp:s1")
+    direct._deliver("Hi B", thread_key="acp:s2")
+    assert delete_thread(gemini.path, "acp:s1") is True
+    assert delete_thread(gemini.path, "acp:s1") is False
+    direct._deliver("Fresh A", thread_key="acp:s1")
+    direct._deliver("Continue B", thread_key="acp:s2")
+    assert gemini.chats == {
+        "c_1": ("r_1", "rc_1"),
+        "c_2": ("r_4", "rc_4"),
+        "c_3": ("r_3", "rc_3"),
+    }
