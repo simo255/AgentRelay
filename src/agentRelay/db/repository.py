@@ -1,7 +1,7 @@
 """Async CRUD repository for AgentRelay."""
 
-from collections.abc import Collection
-from datetime import datetime, timedelta
+from collections.abc import Collection, Sequence
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
@@ -12,6 +12,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from agentRelay.core.agents import AGENTS
 from agentRelay.core.schemas import AgentRead, EventLogRead, TaskRead
 from agentRelay.db.models import Agent, Delivery, EventLog, Task, utc_now
+
+_SQLITE_BIND_CHUNK = 500
+
+
+def _utc(value: datetime) -> datetime:
+    return value.astimezone(UTC) if value.tzinfo else value.replace(tzinfo=UTC)
 
 
 class AgentRelayRepository:
@@ -387,6 +393,29 @@ class AgentRelayRepository:
                 )
             )
 
+    async def last_alerts(self, keys: Sequence[str]) -> dict[str, datetime]:
+        """Return when each alert key was last sent."""
+        unique_keys = list(dict.fromkeys(keys))
+        if not unique_keys:
+            return {}
+        key_col = EventLog.payload_json["key"].as_string()
+        result: dict[str, datetime] = {}
+        async with self._session_factory() as session:
+            for i in range(0, len(unique_keys), _SQLITE_BIND_CHUNK):
+                chunk = unique_keys[i : i + _SQLITE_BIND_CHUNK]
+                stmt = (
+                    select(key_col, func.max(EventLog.created_at))
+                    .where(
+                        EventLog.event_type == "alert_sent",
+                        key_col.in_(chunk),
+                    )
+                    .group_by(key_col)
+                )
+                for key, created_at in (await session.execute(stmt)).all():
+                    if key is not None and created_at is not None:
+                        result[key] = created_at
+        return result
+
     async def progress_notes(self, task_id: str) -> list[str]:
         """Return what the agent said while working on a task, oldest first."""
         async with self._session_factory() as session:
@@ -414,6 +443,39 @@ class AgentRelayRepository:
                 stmt = stmt.where(EventLog.created_at <= task.updated_at + timedelta(minutes=1))
             rows = (await session.execute(stmt.order_by(EventLog.id).limit(2000))).scalars().all()
             return [EventLogRead.model_validate(row) for row in rows]
+
+    async def events_for_tasks(
+        self,
+        tasks: list[TaskRead],
+        *,
+        event_types: Sequence[str] | None = None,
+    ) -> dict[str, list[EventLogRead]]:
+        """Return events recorded since each task was created, grouped by task id."""
+        if not tasks:
+            return {}
+        grouped: dict[str, list[EventLogRead]] = {task.id: [] for task in tasks}
+        if event_types is not None and len(event_types) == 0:
+            return grouped
+        task_starts = {task.id: _utc(task.created_at) for task in tasks}
+        earliest = min(task_starts.values())
+        async with self._session_factory() as session:
+            stmt = select(EventLog).where(EventLog.created_at >= earliest)
+            if event_types is not None:
+                stmt = stmt.where(EventLog.event_type.in_(event_types))
+            rows = (await session.execute(stmt.order_by(EventLog.id))).scalars().all()
+        for row in rows:
+            data = row.payload_json
+            referenced = {data.get("task_id"), *(data.get("ids") or ())} & task_starts.keys()
+            if not referenced:
+                continue
+            event_at = _utc(row.created_at)
+            event: EventLogRead | None = None
+            for task_id in referenced:
+                if event_at >= task_starts[task_id]:
+                    if event is None:
+                        event = EventLogRead.model_validate(row)
+                    grouped[task_id].append(event)
+        return grouped
 
     async def purge(self, older_than_days: int) -> tuple[int, int]:
         """Delete old finished tasks and old events. Open tasks are always kept."""

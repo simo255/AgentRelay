@@ -65,11 +65,19 @@ def failure(task: Any, total: float) -> str | None:
 
 def task_events(task_id: str, events: list) -> list:
     """Events of one task, oldest first."""
-    return sorted(
-        (e for e in events
-         if e.payload_json.get("task_id") == task_id or task_id in e.payload_json.get("ids", [])),
-        key=lambda e: e.id,
-    )
+    matched = []
+    ordered = True
+    prev_id = None
+    for e in events:
+        data = e.payload_json
+        if data.get("task_id") == task_id or task_id in data.get("ids", []):
+            if prev_id is not None and e.id < prev_id:
+                ordered = False
+            prev_id = e.id
+            matched.append(e)
+    if not ordered:
+        matched.sort(key=lambda e: e.id)
+    return matched
 
 
 async def delivery_steps(state: Any) -> dict[str, dict[str, Any]]:
