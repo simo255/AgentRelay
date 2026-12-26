@@ -53,6 +53,24 @@ def _is_disallowed_ip(ip_str: str) -> bool:
     )
 
 
+def redact_webhook_url(url: str) -> str:
+    """Return only scheme://host[:port] for safe logging, dropping credentials, path, and query."""
+    try:
+        parsed = urlparse(url)
+        scheme = parsed.scheme.lower()
+        host = parsed.hostname
+        port = parsed.port
+    except ValueError:
+        return "<invalid-url>"
+    if not scheme or not host:
+        return "<invalid-url>"
+    formatted_host = f"[{host}]" if ":" in host else host
+    default_port = {"http": 80, "https": 443}.get(scheme)
+    if port is not None and port != default_port:
+        return f"{scheme}://{formatted_host}:{port}"
+    return f"{scheme}://{formatted_host}"
+
+
 def validate_webhook_url(url: str) -> None:
     """Reject non-HTTPS, local, private, link-local, or metadata webhook URLs (SSRF guard)."""
     parsed = urlparse(url)

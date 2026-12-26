@@ -3,11 +3,13 @@
 import logging
 import re
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
 from agentRelay.bridges.base import BaseAgentBridge
 from agentRelay.core.schemas import DispatchResult, TaskRead
+from agentRelay.mcp_server.events import redact_webhook_url
 
 logger = logging.getLogger(__name__)
 
@@ -17,11 +19,27 @@ def hide_hook(text: str) -> str:
     return re.sub(r"/hooks/[^\s\"']+", "/hooks/***", text)
 
 
+def _redact_logged_url(match: re.Match[str]) -> str:
+    raw_url = match.group(0)
+    origin = redact_webhook_url(raw_url)
+    if origin == "<invalid-url>":
+        return origin
+    parsed = urlparse(raw_url)
+    if parsed.path.startswith("/hooks/"):
+        return f"{origin}/hooks/***"
+    if parsed.path and parsed.path != "/":
+        return f"{origin}/***"
+    if parsed.query or parsed.fragment:
+        return f"{origin}?***"
+    return origin
+
+
 class _HideHookFilter(logging.Filter):
-    """httpx logs every request URL. The query of a file address can give access to the file."""
+    """httpx logs every request URL. Webhook paths and queries can contain secrets."""
 
     def filter(self, record: logging.LogRecord) -> bool:
-        text = re.sub(r"\?[^\s\"']+", "?***", hide_hook(record.getMessage()))
+        text = re.sub(r"https?://[^\s\"']+", _redact_logged_url, record.getMessage())
+        text = re.sub(r"\?[^\s\"']+", "?***", hide_hook(text))
         record.msg, record.args = text, ()
         return True
 
