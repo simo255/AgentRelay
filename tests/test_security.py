@@ -13,6 +13,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+
 from agentRelay.auth import (
     OAUTH_MAX_CLIENTS,
     OAUTH_MAX_REDIRECT_URI_LENGTH,
@@ -20,11 +21,16 @@ from agentRelay.auth import (
     OAUTH_REGISTER_MAX_BODY_BYTES,
     OAUTH_UNAPPROVED_CLIENT_TTL_SEC,
     AccessTokenRecord,
+    AuthCodeRecord,
     AuthenticatedPrincipal,
     AuthManager,
     OAuthClient,
 )
+
+
+
 from agentRelay.bridges.base import BaseAgentBridge
+from agentRelay.core.agents import agent_from_login_url
 from agentRelay.core.schemas import DispatchResult, TaskRead
 from agentRelay.mcp_server.events import (
     MCPEventManager,
@@ -285,6 +291,7 @@ async def test_unknown_oauth_client_must_choose_an_agent(client, app_instance) -
     })
     principal = app_instance.state.auth_manager.authenticate_bearer(token.json()["access_token"])
     assert principal.agent_id == "muse" and not principal.is_admin
+
 
 async def test_oauth_register_rejects_oversized_body_and_unbounded_redirect_uris(
     client: httpx.AsyncClient, app_instance
@@ -633,4 +640,169 @@ async def test_httpx_webhook_logs_redact_non_hooks_callback_paths(
     assert "https://callbacks.example.com/***" in caplog.text
     assert "SECRET_MARKER_123" not in caplog.text
     assert "QUERY_MARKER_456" not in caplog.text
+
+
+
+async def test_oauth_register_rejects_spoofed_and_malformed_redirect_uris(
+    client: httpx.AsyncClient,
+) -> None:
+    for bad_uri in [
+        "http://localhost.example.invalid/cb",
+        "http://localhost@example.com/cb",
+        "http://127.0.0.1.example.invalid/cb",
+        "http://example.invalid/cb",
+        "https://chatgpt.com/cb#fragment",
+        "javascript:alert(1)",
+        "",
+    ]:
+        resp = await client.post(
+            "/oauth/register",
+            json={"client_name": "spoof", "redirect_uris": [bad_uri]},
+        )
+        assert resp.status_code == 400, f"Expected 400 for {bad_uri!r}, got {resp.status_code}"
+
+    # Valid loopback HTTP URIs (including IPv6 ::1) are accepted
+    ok = await client.post(
+        "/oauth/register",
+        json={
+            "client_name": "loopback",
+            "redirect_uris": [
+                "http://localhost:8080/cb",
+                "http://127.0.0.1:8080/cb",
+                "http://[::1]:8080/cb",
+            ],
+        },
+    )
+    assert ok.status_code == 201
+
+
+async def test_oauth_authorize_and_token_enforce_redirect_allowlist_and_s256_pkce(
+    client: httpx.AsyncClient, app_instance
+) -> None:
+    admin_password = app_instance.state.auth_manager.settings.hub_oauth_admin_password
+    legit_uri = "https://chatgpt.com/connector/oauth/cb"
+
+    reg = await client.post(
+        "/oauth/register",
+        json={"client_name": "Legit Client", "redirect_uris": [legit_uri]},
+    )
+    assert reg.status_code == 201
+    legit_cid = reg.json()["client_id"]
+
+    # Unregistered non-HTTPS + substring host + plain PKCE must be rejected on GET /oauth/authorize
+    r = await client.get(
+        "/oauth/authorize",
+        params={
+            "client_id": "unreg",
+            "redirect_uri": "http://example.invalid/chatgpt.com",
+            "code_challenge": "x" * 43,
+            "code_challenge_method": "plain",
+        },
+    )
+    assert r.status_code == 400
+
+    # Unregistered non-HTTPS redirect_uri must be rejected even with S256
+    r = await client.get(
+        "/oauth/authorize",
+        params={
+            "client_id": "unreg",
+            "redirect_uri": "http://example.invalid/cb",
+            "code_challenge": "x" * 43,
+            "code_challenge_method": "S256",
+        },
+    )
+    assert r.status_code == 400
+
+    # Plain PKCE and empty code_challenge must be rejected on GET /oauth/authorize
+    r = await client.get(
+        "/oauth/authorize",
+        params={
+            "client_id": legit_cid,
+            "redirect_uri": legit_uri,
+            "code_challenge": "x" * 43,
+            "code_challenge_method": "plain",
+        },
+    )
+    assert r.status_code == 400
+
+    r = await client.get(
+        "/oauth/authorize",
+        params={
+            "client_id": legit_cid,
+            "redirect_uri": legit_uri,
+            "code_challenge": "   ",
+            "code_challenge_method": "S256",
+        },
+    )
+    assert r.status_code == 400
+
+    # Registered client must not be redirected to or mutated with an unregistered redirect_uri
+    for bad_uri in [
+        "http://example.invalid/chatgpt.com",
+        "https://other.example.invalid/cb",
+    ]:
+        r = await client.post(
+            "/oauth/authorize",
+            data={
+                "client_id": legit_cid,
+                "redirect_uri": bad_uri,
+                "code_challenge": "x" * 43,
+                "code_challenge_method": "S256",
+                "agent_id": "dots",
+                "admin_password": admin_password,
+            },
+            follow_redirects=False,
+        )
+        assert r.status_code == 400
+    assert app_instance.state.auth_manager.clients[legit_cid].redirect_uris == [legit_uri]
+
+    # Plain PKCE must be rejected on POST /oauth/authorize
+    r = await client.post(
+        "/oauth/authorize",
+        data={
+            "client_id": legit_cid,
+            "redirect_uri": legit_uri,
+            "code_challenge": "x" * 43,
+            "code_challenge_method": "plain",
+            "agent_id": "dots",
+            "admin_password": admin_password,
+        },
+        follow_redirects=False,
+    )
+    assert r.status_code == 400
+
+    # Plain PKCE must also be rejected on POST /oauth/token even if a plain code record exists
+    plain_code = "plain-method-auth-code"
+    app_instance.state.auth_manager.auth_codes[plain_code] = AuthCodeRecord(
+        code=plain_code,
+        client_id=legit_cid,
+        redirect_uri=legit_uri,
+        code_challenge="x" * 43,
+        code_challenge_method="plain",
+        expires_at=9999999999.0,
+        agent_id="dots",
+    )
+    tok = await client.post(
+        "/oauth/token",
+        data={
+            "grant_type": "authorization_code",
+            "code": plain_code,
+            "redirect_uri": legit_uri,
+            "client_id": legit_cid,
+            "code_verifier": "x" * 43,
+        },
+    )
+    assert tok.status_code == 400
+
+
+def test_agent_from_login_url_matches_parsed_https_hostname_only() -> None:
+    assert agent_from_login_url("https://chatgpt.com/connector/oauth/cb") == "dots"
+    assert agent_from_login_url("https://auth.openai.com/cb") == "dots"
+    assert agent_from_login_url("https://example.invalid/chatgpt.com") is None
+    assert agent_from_login_url("https://example.invalid/?next=chatgpt.com") is None
+    assert agent_from_login_url("https://evilchatgpt.com/cb") is None
+    assert agent_from_login_url("https://chatgpt.com@example.invalid/cb") is None
+    assert agent_from_login_url("http://chatgpt.com/cb") is None
+    assert agent_from_login_url("https://[invalid/cb") is None
+    assert agent_from_login_url("") is None
 

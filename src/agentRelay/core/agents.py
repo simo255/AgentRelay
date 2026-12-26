@@ -4,6 +4,7 @@ The gateway imports this module too, so it must stay free of heavy libraries.
 """
 
 from dataclasses import dataclass
+from urllib.parse import urlparse
 
 
 @dataclass(frozen=True)
@@ -92,5 +93,20 @@ def normalize_agent(name: str) -> str:
 
 def agent_from_login_url(url: str) -> str | None:
     """Suggest an identity for known clients. An unknown client must be chosen by the admin."""
-    url = url.lower()
-    return next((s.id for s in AGENTS.values() if any(h in url for h in s.login_hosts)), None)
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return None
+    if parsed.scheme.lower() != "https":
+        return None
+    hostname = (parsed.hostname or "").lower()
+    if not hostname:
+        return None
+    return next(
+        (
+            s.id
+            for s in AGENTS.values()
+            if any(hostname == h or hostname.endswith(f".{h}") for h in s.login_hosts)
+        ),
+        None,
+    )

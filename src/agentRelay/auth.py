@@ -15,7 +15,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, status
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
@@ -58,7 +58,7 @@ def validate_redirect_uri(uri: Any) -> str:
         raise ValueError(
             f"redirect_uri exceeds maximum length of {OAUTH_MAX_REDIRECT_URI_LENGTH} characters"
         )
-    if not uri.startswith(ALLOWED_REDIRECT_URI_PREFIXES):
+    if not is_valid_redirect_uri(uri):
         raise ValueError("Invalid redirect_uri scheme")
     return uri
 
@@ -71,6 +71,35 @@ def validate_redirect_uris(redirect_uris: Any) -> list[str]:
         raise ValueError(f"redirect_uris cannot exceed {OAUTH_MAX_REDIRECT_URIS} entries")
     validated = [validate_redirect_uri(u) for u in redirect_uris]
     return list(dict.fromkeys(validated))
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def is_valid_redirect_uri(uri: str) -> bool:
+    """Validate an OAuth 2.1 redirect_uri (HTTPS or loopback HTTP, no userinfo/fragment)."""
+    if not isinstance(uri, str) or not uri:
+        return False
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in uri):
+        return False
+    if "#" in uri:
+        return False
+    try:
+        parsed = urlparse(uri)
+        _ = parsed.port
+    except ValueError:
+        return False
+    if parsed.fragment:
+        return False
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        return False
+    hostname = (parsed.hostname or "").lower()
+    if not hostname:
+        return False
+    scheme = parsed.scheme.lower()
+    if scheme == "https":
+        return True
+    if scheme == "http" and hostname in _LOOPBACK_HOSTS:
+        return True
+    return False
 
 
 def client_key(request: Request) -> str:
@@ -371,14 +400,6 @@ class AuthManager:
         existing = self.clients.get(client_id)
         if existing is not None:
             changed = not existing.approved
-            existing.approved = True
-            if redirect_uri and redirect_uri not in existing.redirect_uris:
-                if len(existing.redirect_uris) >= OAUTH_MAX_REDIRECT_URIS:
-                    raise ValueError(
-                        f"Client cannot exceed {OAUTH_MAX_REDIRECT_URIS} redirect_uris"
-                    )
-                existing.redirect_uris.append(redirect_uri)
-                changed = True
             if changed:
                 self._save_state()
             return existing
@@ -438,16 +459,12 @@ class AuthManager:
         if record.redirect_uri != redirect_uri:
             raise ValueError("redirect_uri mismatch")
 
-        if record.code_challenge_method == "S256":
-            digest = hashlib.sha256(code_verifier.encode("ascii")).digest()
-            computed = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
-            if not secrets.compare_digest(computed, record.code_challenge):
-                raise ValueError("Invalid PKCE code_verifier")
-        elif record.code_challenge_method == "plain":
-            if not secrets.compare_digest(code_verifier, record.code_challenge):
-                raise ValueError("Invalid PKCE code_verifier")
-        else:
+        if record.code_challenge_method != "S256":
             raise ValueError(f"Unsupported code_challenge_method: {record.code_challenge_method}")
+        digest = hashlib.sha256(code_verifier.encode("ascii")).digest()
+        computed = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+        if not secrets.compare_digest(computed, record.code_challenge):
+            raise ValueError("Invalid PKCE code_verifier")
 
         token = f"ab_tok_{secrets.token_urlsafe(32)}"
         access = AccessTokenRecord(
@@ -629,8 +646,16 @@ def create_oauth_router(auth_manager: AuthManager) -> APIRouter:
     ) -> HTMLResponse:
         if response_type != "code":
             raise HTTPException(status_code=400, detail="Unsupported response_type")
+        if code_challenge_method != "S256":
+            raise HTTPException(
+                status_code=400, detail="Only S256 code_challenge_method is supported"
+            )
+        if not code_challenge.strip():
+            raise HTTPException(status_code=400, detail="code_challenge is required")
+        if not is_valid_redirect_uri(redirect_uri):
+            raise HTTPException(status_code=400, detail="Invalid redirect_uri")
         client = auth_manager.clients.get(client_id)
-        if client and client.redirect_uris and redirect_uri not in client.redirect_uris:
+        if client is not None and redirect_uri not in client.redirect_uris:
             raise HTTPException(status_code=400, detail="Invalid redirect_uri")
 
         default_agent = agent_from_login_url(redirect_uri)
@@ -704,6 +729,18 @@ def create_oauth_router(auth_manager: AuthManager) -> APIRouter:
         expected = auth_manager.settings.hub_oauth_admin_password
         if not expected or not same_secret(admin_password, expected):
             raise HTTPException(status_code=403, detail="Invalid admin password")
+
+        if code_challenge_method != "S256":
+            raise HTTPException(
+                status_code=400, detail="Only S256 code_challenge_method is supported"
+            )
+        if not code_challenge.strip():
+            raise HTTPException(status_code=400, detail="code_challenge is required")
+        if not is_valid_redirect_uri(redirect_uri):
+            raise HTTPException(status_code=400, detail="Invalid redirect_uri")
+        client = auth_manager.clients.get(client_id)
+        if client is not None and redirect_uri not in client.redirect_uris:
+            raise HTTPException(status_code=400, detail="Invalid redirect_uri")
 
         bound_agent = (
             agent_id.strip().lower()
