@@ -222,6 +222,14 @@ class ACPSessionStore:
 
     def _load(self) -> None:
         now = time.time()
+        if self._legacy_path and self._legacy_path.is_file():
+            # Older Linux gateways take this lock around each read/modify/replace.
+            with self._legacy_path.with_suffix(".lock").open("a") as lock:
+                if os.name == "posix":
+                    import fcntl
+
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                self._migrate_legacy(now)
         if self._dir and self._dir.is_dir():
             for file_path in sorted(self._dir.glob("*.json")):
                 try:
@@ -234,7 +242,6 @@ class ACPSessionStore:
                 session = _parse_session(raw, now)
                 if session is not None:
                     self.sessions[session.session_id] = self._attach(session)
-        self._migrate_legacy(now)
         if self._retention_sec > 0:
             self.clean_expired()
 
@@ -250,19 +257,32 @@ class ACPSessionStore:
         if not isinstance(raw, dict):
             return
         cutoff = now - self._retention_sec if self._retention_sec > 0 else 0.0
+        if not isinstance(raw.get("sessions"), list):
+            return
         migrated_ok = True
-        for item in raw.get("sessions", []):
+        for item in raw["sessions"]:
             if not isinstance(item, dict):
+                migrated_ok = False
                 continue
             session = _parse_session(item, now)
             if session is None:
-                continue
-            if session.session_id in self.sessions:
+                migrated_ok = False
                 continue
             if cutoff and session.updated_at < cutoff:
                 if session.closed:
                     continue
                 session.history = []
+            # An older gateway may recreate the single file after initial migration.
+            current = self._load_session_file(session.session_id)
+            if current is not None:
+                if current == session:
+                    continue
+                if current.updated_at >= session.updated_at:
+                    self._archive_session(session)
+                    continue
+                if session.history[:len(current.history)] != current.history:
+                    # Keep both branches when neither history extends the other.
+                    self._archive_session(current)
             try:
                 self._write_session_file(session.session_id, _session_to_dict(session))
             except Exception as exc:
@@ -282,6 +302,18 @@ class ACPSessionStore:
                 logger.warning(
                     "Failed to remove migrated legacy file %s: %s", self._legacy_path, exc
                 )
+
+    def _archive_path(self) -> Path:
+        assert self._dir is not None
+        self._ensure_dir()
+        return self._dir / f"migration-{uuid4().hex}.bak"
+
+    def _archive_session(self, session: ACPSession) -> None:
+        archive = self._archive_path()
+        with archive.open("x", encoding="utf-8") as out:
+            if os.name != "nt":
+                os.fchmod(out.fileno(), 0o600)
+            json.dump(_session_to_dict(session), out)
 
     def _apply_retention_to_session(self, session: ACPSession, cutoff: float) -> bool:
         """Apply retention to one session. Returns True if the session should be evicted."""
@@ -369,6 +401,12 @@ class ACPSessionStore:
             return 0
         affected = 0
         now = time.time()
+        for archive in self._dir.glob("migration-*.bak"):
+            try:
+                if archive.stat().st_mtime < cutoff:
+                    archive.unlink(missing_ok=True)
+            except OSError as exc:
+                logger.warning("Failed to expire migration backup: %s", exc)
         for file_path in list(self._dir.glob("*.json")):
             try:
                 raw = json.loads(file_path.read_text(encoding="utf-8"))

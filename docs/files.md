@@ -33,7 +33,9 @@ Muse with WebSocket delivery can also attach files [without this tool](muse-brow
 
 ## Limits
 
-- 20 MB per file and 8 files per reply.
+- 20 MiB per file and 8 files per reply. The entire MCP request, including base64 and JSON,
+  must fit within `MCP_MAX_BODY_BYTES` (28 MiB by default). For larger encoded requests,
+  reserve an upload address using only the file name and upload the raw bytes separately.
 - A file must arrive before the reply. After it, the chat is no longer waiting.
 - Each app decides what its agent can do. An agent whose computer has no internet access can only
   use `text`, `base64_data` or `files`. Its app may also ask you to approve the call.

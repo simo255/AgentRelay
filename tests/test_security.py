@@ -1185,3 +1185,34 @@ def test_resolve_base_url_syntax_and_allowlist_edge_cases() -> None:
         )
         == fallback
     )
+
+
+async def test_csrf_secondary_origin_requires_trusted_peer(app_instance):
+    settings = app_instance.state.settings
+    settings.trusted_proxies = "10.0.0.42"
+    settings.allowed_hosts = "public.example.com"
+    for peer, origin, expected in [
+        ("10.0.0.42", "https://public.example.com", 200),
+        ("203.0.113.1", "https://public.example.com", 403),
+        ("10.0.0.42", "https://[", 403),
+    ]:
+        transport = httpx.ASGITransport(app=app_instance, client=(peer, 1234))
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as ac:
+            response = await ac.post(
+                "/ui/dispatch", auth=("test-ui-user", "test-admin-password"),
+                headers={"X-Forwarded-Host": "public.example.com",
+                         "X-Forwarded-Proto": "https", "Origin": origin},
+                data={"from_agent": "mausbot", "to_agent": "duet",
+                      "title": "proxy", "instructions": "check"},
+            )
+            assert response.status_code == expected
+
+
+async def test_approved_client_capacity_can_expand_without_eviction(app_instance):
+    manager = app_instance.state.auth_manager
+    manager.settings.oauth_max_clients = 1
+    first = manager.register_client("one", ["https://example.org/one"])
+    first.approved = True
+    manager.settings.oauth_max_clients = 2
+    manager.register_client("two", ["https://example.org/two"])
+    assert len(manager.clients) == 2 and first.client_id in manager.clients

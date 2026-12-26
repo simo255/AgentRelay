@@ -28,6 +28,7 @@ from fastapi.security import (
 )
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from agentRelay.config import OAUTH_MAX_CLIENTS as OAUTH_MAX_CLIENTS
 from agentRelay.config import Settings
 from agentRelay.core.agents import AGENTS, agent_from_login_url
 from agentRelay.core.private_state import write_private_json
@@ -42,7 +43,6 @@ RATE_BUCKETS_MAX = 1000
 OAUTH_REGISTER_MAX_BODY_BYTES = 16 * 1024  # 16 KiB
 OAUTH_MAX_REDIRECT_URIS = 10
 OAUTH_MAX_REDIRECT_URI_LENGTH = 2048
-OAUTH_MAX_CLIENTS = 100
 OAUTH_UNAPPROVED_CLIENT_TTL_SEC = 3600.0  # 1 hour
 
 
@@ -71,6 +71,8 @@ def validate_redirect_uris(redirect_uris: Any) -> list[str]:
         raise ValueError(f"redirect_uris cannot exceed {OAUTH_MAX_REDIRECT_URIS} entries")
     validated = [validate_redirect_uri(u) for u in redirect_uris]
     return list(dict.fromkeys(validated))
+
+
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
@@ -270,7 +272,7 @@ class AuthManager:
         for cid in stale_ids:
             del self.clients[cid]
 
-        max_allowed = max(0, OAUTH_MAX_CLIENTS - reserve)
+        max_allowed = max(0, self.settings.oauth_max_clients - reserve)
         if len(self.clients) <= max_allowed:
             return
 
@@ -377,7 +379,7 @@ class AuthManager:
         validated_uris = validate_redirect_uris(redirect_uris)
         now = time.time()
         self._prune_clients(now=now, reserve=1)
-        if len(self.clients) >= OAUTH_MAX_CLIENTS:
+        if len(self.clients) >= self.settings.oauth_max_clients:
             raise OAuthClientCapacityError("Maximum number of registered OAuth clients reached")
         client_id = f"ab_{secrets.token_urlsafe(16)}"
         client = OAuthClient(
@@ -408,7 +410,7 @@ class AuthManager:
             return existing
         now = time.time()
         self._prune_clients(now=now, reserve=1)
-        if len(self.clients) >= OAUTH_MAX_CLIENTS:
+        if len(self.clients) >= self.settings.oauth_max_clients:
             raise OAuthClientCapacityError("Maximum number of registered OAuth clients reached")
         client = OAuthClient(
             client_id=client_id,

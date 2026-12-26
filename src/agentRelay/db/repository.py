@@ -588,6 +588,13 @@ class AgentRelayRepository:
             stmt = select(EventLog).where(EventLog.created_at >= earliest)
             if event_types is not None:
                 stmt = stmt.where(EventLog.event_type.in_(event_types))
+            # Filter before materializing payloads, including batch listing events.
+            listed = func.json_each(EventLog.payload_json, text("'$.ids'")).table_valued("value")
+            ids = list(task_starts)
+            stmt = stmt.where(or_(
+                func.json_extract(EventLog.payload_json, text("'$.task_id'")).in_(ids),
+                select(1).select_from(listed).where(listed.c.value.in_(ids)).exists(),
+            ))
             rows = (await session.execute(stmt.order_by(EventLog.id))).scalars().all()
         for row in rows:
             data = row.payload_json

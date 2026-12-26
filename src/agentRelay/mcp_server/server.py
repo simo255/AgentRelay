@@ -578,12 +578,15 @@ def create_mcp_server(
     )
 
 
-def build_streamable_http_app(mcp: MCPServer) -> Any:
+def build_streamable_http_app(
+    mcp: MCPServer, max_body_bytes: int = DEFAULT_MCP_MAX_BODY_BYTES
+) -> Any:
     """Build the Starlette ASGI app for Streamable HTTP mounted at /mcp."""
     # Disable DNS rebinding host restriction so reverse proxies (Caddy / Cloudflare Tunnel) work.
     transport_security = TransportSecuritySettings(enable_dns_rebinding_protection=False)
     return mcp.streamable_http_app(
         streamable_http_path="/",
+        max_request_body_size=max_body_bytes,
         json_response=True,
         # No tool needs a session. Gemini keeps using an old one after a restart and then fails.
         stateless_http=True,

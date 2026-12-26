@@ -500,3 +500,20 @@ async def test_benchmark_bridge_connection_pooling_bounds_tcp_connections() -> N
 
         assert len(state["requests"]) == num_calls
         assert state["connections"] == 1
+
+
+async def test_callback_error_bodies_are_never_logged(caplog):
+    async def handler(request):
+        return httpx.Response(500, text="private-callback-marker")
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        mgr = MCPEventManager(event_webhook_url="https://example.org/static",
+                              subscription_client=client, webhook_client=client)
+        mgr.subscriptions["s"] = MCPEventSubscription(
+            subscription_id="s", event_name="task.assigned", to_agent="dots",
+            url="https://93.184.216.34/sub", secret=_test_secret(),
+            refresh_before="2099-01-01T00:00:00Z",
+        )
+        assert not await mgr.emit_task_event("dots", "id", "title", "text")
+    assert caplog.text.count("500") >= 2
+    assert "private-callback-marker" not in caplog.text

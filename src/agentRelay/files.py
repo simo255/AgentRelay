@@ -205,7 +205,14 @@ async def upload_file(request: Request, token: str, name: str) -> JSONResponse:
     store, agents = request.app.state.files, request.app.state.router
     if request.headers.get("content-type", "").startswith("multipart/"):
         raise HTTPException(status_code=415, detail="Send the raw file, for example with curl -T")
-    owner = await asyncio.to_thread(store.open_upload, token, name)
+    claim = asyncio.create_task(asyncio.to_thread(store.open_upload, token, name))
+    try:
+        owner = await asyncio.shield(claim)
+    except asyncio.CancelledError:
+        # The worker can still finish the rename after the request disconnects.
+        if await claim is not None:
+            await asyncio.shield(asyncio.to_thread(store.close_upload, token, name, None))
+        raise
     if owner is None:
         raise HTTPException(status_code=404, detail="Unknown, used or expired upload address")
     data = None

@@ -12,7 +12,9 @@ logger = logging.getLogger(__name__)
 
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "testserver"})
 _WEAK_VALUES = frozenset({"admin", "password", "secret", "changeme", "change-me", "123456", "test"})
-DEFAULT_MCP_MAX_BODY_BYTES = 2 * 1024 * 1024
+# One full 20 MiB file encoded in base64 plus the JSON-RPC envelope.
+DEFAULT_MCP_MAX_BODY_BYTES = 28 * 1024 * 1024
+OAUTH_MAX_CLIENTS = 100
 
 
 def _normalize_hostname(raw: str) -> str | None:
@@ -93,6 +95,7 @@ class Settings(BaseSettings):
     dots_mcp_events_enabled: bool = True
     dots_event_webhook_url: str = ""
     mcp_subscriptions_path: str = "./data/mcp_subscriptions.json"
+    oauth_max_clients: int = Field(default=OAUTH_MAX_CLIENTS, ge=1)
     mcp_max_body_bytes: int = Field(default=DEFAULT_MCP_MAX_BODY_BYTES, ge=1)
 
     def is_local(self) -> bool:

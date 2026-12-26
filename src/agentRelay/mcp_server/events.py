@@ -445,12 +445,11 @@ class MCPEventManager:
                         if resp.is_success:
                             return True, None
                         logger.warning(
-                            "MCP Event webhook returned %s: %s",
+                            "MCP Event webhook returned %s",
                             resp.status_code,
-                            resp.text,
                         )
                     except (httpx.HTTPError, ValueError) as exc:
-                        logger.warning("Failed to push MCP Event to webhook: %s", exc)
+                        logger.warning("MCP webhook failed: %s", type(exc).__name__)
                     return False, None
 
             deliveries.append(_deliver_static())
@@ -525,16 +524,15 @@ class MCPEventManager:
                             )
                             return False, sub.subscription_id
                         logger.warning(
-                            "MCP subscription %s returned %s: %s",
+                            "MCP subscription %s returned %s",
                             sub.subscription_id,
                             resp.status_code,
-                            resp.text,
                         )
                     except (httpx.HTTPError, ValueError) as exc:
                         logger.warning(
                             "Failed to deliver MCP event to %s: %s",
                             sub.subscription_id,
-                            exc,
+                            type(exc).__name__,
                         )
                     return False, None
 

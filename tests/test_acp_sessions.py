@@ -249,3 +249,33 @@ def test_path_traversal_session_id_is_contained(tmp_path: Path) -> None:
     outside.write_text(json.dumps({"session_id": "../escape", "target_agent": "dots"}))
     store = ACPSessionStore(tmp_path / "sub" / "acp.json")
     assert store.get("../escape") is None
+
+
+def test_legacy_writer_returns_after_migration(tmp_path):
+    path = tmp_path / "sessions.json"
+    row = {"session_id": "acp_chat", "updated_at": 1, "target_agent": "dots",
+           "history": [{"role": "user", "text": "first"}]}
+
+    def write_old():
+        path.write_text(json.dumps({"sessions": [row]}), encoding="utf-8")
+
+    write_old()
+    assert len(ACPSessionStore(path).get("acp_chat").history) == 1
+    row["history"].append({"role": "assistant", "text": "second"})
+    row["updated_at"] = 2
+    write_old()
+    store = ACPSessionStore(path)
+    assert store.get("acp_chat").history == row["history"]
+    current = store.get("acp_chat")
+    current.append_turn("new", "answer")
+    store.save()
+    row["history"][-1]["text"] = "divergent"
+    write_old()
+    restored = ACPSessionStore(path)
+    assert restored.get("acp_chat").history == current.history
+    backup, = restored.sessions_dir.glob("migration-*.bak")
+    assert "divergent" in backup.read_text()
+    os.utime(backup, (1, 1))
+    ACPSessionStore(path, retention_days=90)
+    assert not backup.exists()
+    assert not path.exists()

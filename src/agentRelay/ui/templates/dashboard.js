@@ -2,7 +2,7 @@ const $ = id => document.getElementById(id)
 const all = (selector, root = document) => [...root.querySelectorAll(selector)]
 const dialog = document.querySelector('dialog')
 let filter = 'all', agent = '', open = '', currentPage = 'x', timer, searchTimer, sequence = 0, online = false
-let exchangesEtag = '', appliedQuery = ''
+let exchangesEtag = '', appliedQuery = '', idleDelay = 30000
 const isActiveView = () => !document.hidden && currentPage === 'x'
 
 function times(root = document) {
@@ -100,11 +100,13 @@ async function refresh() {
     const item = wanted && await load('/ui/partials/exchange/' + encodeURIComponent(wanted), 'exchange')
     if (turn !== sequence) return
     if (list) {
+      idleDelay = 30000
       exchangesEtag = list.etag
       appliedQuery = query
       swap($('exchanges'), list.el)
       show()
     } else {
+      if (online && !wanted) idleDelay = Math.min(120000, idleDelay * 2)
       times($('exchanges'))
     }
     if (item) {
@@ -117,7 +119,10 @@ async function refresh() {
     if (turn === sequence) $('error').textContent = (error.name === 'Error' ? error.message :
       'The server cannot be reached.') + ' What you see may be out of date. Trying again.'
   } finally {
-    if (turn === sequence && isActiveView()) schedule(Number($('exchanges').dataset.active) ? 5000 : 30000)
+    if (turn === sequence && isActiveView()) {
+      const idle = online && !wanted ? idleDelay : 30000
+      schedule(Number($('exchanges').dataset.active) ? 5000 : idle)
+    }
   }
 }
 function schedule(delay) { clearTimeout(timer); if (isActiveView()) timer = setTimeout(refresh, delay) }

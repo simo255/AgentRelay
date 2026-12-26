@@ -393,3 +393,45 @@ async def test_cancelled_upload_restores_waiting_slot(app_instance, client, tool
     done = await client.put(url, content=b"complete")
     assert done.status_code == 201
     assert (await client.get(url)).content == b"complete"
+
+
+async def test_cancel_during_slot_claim_restores_retry(app_instance, client, tools, monkeypatch):
+    url = (await tools.file_send("dots", name="retry.bin"))["upload_url"]
+    store = app_instance.state.files
+    original = store.open_upload
+    claimed, resume = threading.Event(), threading.Event()
+
+    def claim(*args):
+        owner = original(*args)
+        claimed.set()
+        resume.wait(5)
+        return owner
+
+    monkeypatch.setattr(store, "open_upload", claim)
+    request = asyncio.create_task(client.put(url, content=b"cancelled"))
+    assert await asyncio.to_thread(claimed.wait, 3)
+    request.cancel()
+    await asyncio.sleep(0)
+    resume.set()
+    with pytest.raises(asyncio.CancelledError):
+        await request
+    assert (await client.put(url, content=b"retry")).status_code == 201
+    assert (await client.get(url)).content == b"retry"
+
+
+async def test_full_size_inline_mcp_upload(client):
+    data = b"x" * files_module.MAX_FILE_BYTES
+    response = await client.post(
+        "/mcp", headers={**HEADERS, "Authorization": "Bearer dots-only-token"},
+        json={"id": 1, "jsonrpc": "2.0", "method": "tools/call", "params": {
+            "name": "file_send", "arguments": {
+                "agent_id": "dots", "name": "full.bin",
+                "base64_data": base64.b64encode(data).decode(),
+            },
+        }},
+    )
+    assert response.status_code == 200
+    assert not response.json()["result"].get("isError")
+    link = response.json()["result"]["structuredContent"]
+    url = link["links"][0].split("](", 1)[1].rstrip(")")
+    assert (await client.get(url)).content == data

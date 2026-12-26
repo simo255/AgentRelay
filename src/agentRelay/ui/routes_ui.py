@@ -131,7 +131,10 @@ async def exchange_panel(request: Request, task_id: str) -> HTMLResponse:
 
 def _origin_tuple(url: str, *, strict_origin: bool = False) -> tuple[str, str, int] | None:
     """Parse an http(s) URL or Origin header into a normalized (scheme, host, port) tuple."""
-    parsed = urlsplit(url.strip())
+    try:
+        parsed = urlsplit(url.strip())
+    except ValueError:
+        return None
     scheme = parsed.scheme.lower()
     if scheme not in {"http", "https"} or not parsed.hostname:
         return None
@@ -152,7 +155,9 @@ def _expected_origins(request: Request) -> set[tuple[str, str, int]]:
     """Derive trusted same-origin tuples from the resolved external URL and request URL."""
     auth_manager = request.app.state.auth_manager
     resolved = resolve_base_url(
-        dict(request.headers.raw), request.url.scheme, auth_manager.base_url
+        dict(request.headers.raw), request.url.scheme, auth_manager.base_url,
+        client_host=request.client.host if request.client else None,
+        settings=auth_manager.settings,
     )
     origins: set[tuple[str, str, int]] = set()
     resolved_origin = _origin_tuple(resolved) or _origin_tuple(str(request.url))

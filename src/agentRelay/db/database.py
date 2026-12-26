@@ -119,6 +119,6 @@ async def init_db(
                     "ON event_logs (event_type, created_at)"
                 )
             )
-            await conn.execute(text("ANALYZE"))
+            await conn.execute(text("PRAGMA optimize"))
     repo = AgentRelayRepository(session_factory)
     await repo.seed_default_agents()

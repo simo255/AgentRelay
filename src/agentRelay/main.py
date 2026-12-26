@@ -146,7 +146,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
         bridges["muse"].quota_bundle = str(Path(cfg.muse_ws_bundle).with_name("quota.cjs"))
     mcp_bundle = create_mcp_server(agent_router, roster, files)
-    mcp_asgi_app = build_streamable_http_app(mcp_bundle.server)
+    mcp_asgi_app = build_streamable_http_app(mcp_bundle.server, cfg.mcp_max_body_bytes)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
