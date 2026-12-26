@@ -75,5 +75,14 @@ async def init_db(
                         "ALTER TABLE tasks ADD COLUMN notify_origin BOOLEAN NOT NULL DEFAULT 1"
                     )
                 )
+            await conn.execute(
+                text("CREATE INDEX IF NOT EXISTS ix_tasks_created_at ON tasks (created_at)")
+            )
+            await conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_event_logs_type_created "
+                    "ON event_logs (event_type, created_at)"
+                )
+            )
     repo = AgentRelayRepository(session_factory)
     await repo.seed_default_agents()

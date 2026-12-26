@@ -1,5 +1,6 @@
 """Pydantic v2 schemas for AgentRelay."""
 
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
@@ -82,6 +83,27 @@ class TaskRead(BaseModel):
     @field_serializer("from_agent")
     def _show_sender(self, _value: str) -> str:
         return self.sender
+
+
+@dataclass(slots=True)
+class TaskSummary:
+    """Lightweight task representation for the exchanges overview list."""
+
+    id: str
+    from_agent: str
+    to_agent: str
+    title: str
+    app: str | None
+    status: str
+    error_message: str | None
+    created_at: datetime
+    updated_at: datetime
+    follow_up: bool = False
+
+    @property
+    def sender(self) -> str:
+        """The name to show for the sender: the chat app when it is not OpenMausBot."""
+        return self.app or self.from_agent
 
 
 class TaskSubmit(BaseModel):

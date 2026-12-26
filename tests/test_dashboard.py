@@ -236,3 +236,177 @@ def test_generated_docs_are_current():
     docs = Path(__file__).parents[1] / "docs"
     for name, build in runpy.run_path(str(docs / "generate.py"))["PAGES"].items():
         assert (docs / name).read_text(encoding="utf-8") == build(), "Run python docs/generate.py"
+
+
+async def test_exchanges_omits_instructions_and_result_from_data_text(panel, app_instance):
+    repo = app_instance.state.repository
+    task = await repo.create_task(
+        "mausbot",
+        "dots",
+        "Release Plan",
+        "UNIQUE_INSTRUCTION_SECRET_BLOB " * 20,
+    )
+    await repo.transition_task_status(
+        task.id, {"queued"}, "completed", result="UNIQUE_RESULT_SECRET_BLOB " * 20
+    )
+
+    html = await panel()
+    assert "unique_instruction_secret_blob" not in html.lower()
+    assert "unique_result_secret_blob" not in html.lower()
+    assert 'data-text="release plan openmausbot openai dots"' in html
+
+    # Detail partial still returns full instructions and result.
+    detail_html = await panel("exchange/" + task.id)
+    assert "UNIQUE_INSTRUCTION_SECRET_BLOB" in detail_html
+    assert "UNIQUE_RESULT_SECRET_BLOB" in detail_html
+
+
+async def test_exchanges_search_matches_instructions_result_and_participants(panel, app_instance):
+    repo = app_instance.state.repository
+    t1 = await repo.create_task(
+        "mausbot", "dots", "Alpha subject", "Please verify quantum_pineapple_token"
+    )
+    await repo.transition_task_status(
+        t1.id, {"queued"}, "completed", result="All checks passed for nebula_kiwi_result"
+    )
+    t2 = await repo.create_task(
+        "mausbot", "muse", "Beta subject", "Ordinary instructions with 100%_literal"
+    )
+    await repo.transition_task_status(t2.id, {"queued"}, "completed", result="Ordinary reply")
+
+    # Matches inside instructions even though instructions are absent from data-text.
+    by_instr = await panel("exchanges?q=quantum_pineapple_token")
+    assert "Alpha subject" in by_instr
+    assert "Beta subject" not in by_instr
+    assert "quantum_pineapple_token" not in by_instr
+
+    # Matches inside result even though result is absent from data-text.
+    by_result = await panel("exchanges?q=nebula_kiwi_result")
+    assert "Alpha subject" in by_result
+    assert "Beta subject" not in by_result
+    assert "nebula_kiwi_result" not in by_result
+
+    # Matches participant display name.
+    by_agent = await panel("exchanges?q=Meta+Muse")
+    assert "Beta subject" in by_agent
+    assert "Alpha subject" not in by_agent
+
+    # LIKE wildcards are escaped cleanly.
+    by_literal = await panel("exchanges?q=100%25_literal")
+    assert "Beta subject" in by_literal
+    assert "Alpha subject" not in by_literal
+
+    # Unmatched query returns empty list without onboarding empty state.
+    unmatched = await panel("exchanges?q=definitely_not_found_xyz")
+    assert "Alpha subject" not in unmatched
+    assert "No exchanges yet" not in unmatched
+
+
+async def test_exchanges_etag_and_304_conditional_caching(client, test_settings, app_instance):
+    auth = (test_settings.ui_username, test_settings.hub_oauth_admin_password)
+    state = app_instance.state
+    repo = state.repository
+
+    t1 = await repo.create_task("mausbot", "dots", "Initial task", "Body text")
+    await repo.transition_task_status(t1.id, {"queued"}, "completed", result="Done")
+
+    first = await client.get("/ui/partials/exchanges", auth=auth)
+    assert first.status_code == 200
+    etag1 = first.headers.get("etag")
+    assert etag1
+    assert first.headers.get("cache-control") == "no-cache"
+
+    # Second identical request returns 304 with empty body.
+    second = await client.get(
+        "/ui/partials/exchanges", auth=auth, headers={"If-None-Match": etag1}
+    )
+    assert second.status_code == 304
+    assert second.content == b""
+    assert second.headers.get("etag") == etag1
+
+    # Weak ETag and comma-separated list also match.
+    weak = await client.get(
+        "/ui/partials/exchanges", auth=auth, headers={"If-None-Match": f'"other", W/{etag1}'}
+    )
+    assert weak.status_code == 304
+
+    # Search query change produces a different ETag and 200.
+    searched = await client.get(
+        "/ui/partials/exchanges?q=Initial", auth=auth, headers={"If-None-Match": etag1}
+    )
+    assert searched.status_code == 200
+    assert searched.headers.get("etag") != etag1
+
+    # Task mutation invalidates ETag.
+    t2 = await repo.create_task("mausbot", "muse", "Active task", "Working on it")
+    after_task = await client.get(
+        "/ui/partials/exchanges", auth=auth, headers={"If-None-Match": etag1}
+    )
+    assert after_task.status_code == 200
+    etag2 = after_task.headers["etag"]
+    assert etag2 != etag1
+
+    # Event mutation on active task (mcp_listed changes state from queued -> read) invalidates ETag.
+    await repo.log_event("mcp_listed", "muse", payload_json={"ids": [t2.id]})
+    after_event = await client.get(
+        "/ui/partials/exchanges", auth=auth, headers={"If-None-Match": etag2}
+    )
+    assert after_event.status_code == 200
+    etag3 = after_event.headers["etag"]
+    assert etag3 != etag2
+
+    # Muse quota update invalidates ETag.
+    state.bridges["muse"].quota = {
+        "percent": 85, "plan": "Muse Pro", "reset": time.time() + 7200,
+        "status": "SUFFICIENT", "topup": None, "topup_label": None,
+    }
+    after_quota = await client.get(
+        "/ui/partials/exchanges", auth=auth, headers={"If-None-Match": etag3}
+    )
+    assert after_quota.status_code == 200
+    etag4 = after_quota.headers["etag"]
+    assert etag4 != etag3
+
+    # Active task crossing SLOW_SEC invalidates ETag.
+    async with state.session_factory() as session:
+        await session.execute(
+            update(Task)
+            .where(Task.id == t2.id)
+            .values(created_at=datetime.now(UTC) - timedelta(seconds=130))
+        )
+        await session.commit()
+    after_slow = await client.get(
+        "/ui/partials/exchanges", auth=auth, headers={"If-None-Match": etag4}
+    )
+    assert after_slow.status_code == 200
+    assert after_slow.headers["etag"] != etag4
+
+
+async def test_follow_up_computed_in_sql_and_scoped_active_events(panel, app_instance):
+    repo = app_instance.state.repository
+    follow = await repo.create_task(
+        "mausbot", "dots", "Internal title", "Please report on assignment #42"
+    )
+    await repo.transition_task_status(follow.id, {"queued"}, "completed", result="Ok")
+
+    active = await repo.create_task("mausbot", "duet", "Active work", "Do thing")
+    await repo.log_event("task_created", "mausbot", "duet", payload_json={"task_id": active.id})
+    await repo.log_event(
+        "agent_woken", "hub", "duet", payload_json={"task_id": active.id, "delivered": True}
+    )
+    await repo.log_event("mcp_listed", "duet", payload_json={"ids": [active.id]})
+    await repo.log_event(
+        "task_progress", "duet", "mausbot", payload_json={"task_id": active.id, "note": "Step 1"}
+    )
+    await repo.log_event(
+        "agent_woken", "hub", "dots", payload_json={"task_id": follow.id, "delivered": True}
+    )
+
+    events = await repo.list_active_task_events([active.id])
+    assert [e.event_type for e in events] == ["agent_woken", "mcp_listed", "task_progress"]
+    assert await repo.list_active_task_events([]) == []
+
+    html = await panel()
+    assert "Result from other bots" in html
+    assert "Internal title" not in html
+
