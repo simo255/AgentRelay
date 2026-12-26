@@ -18,7 +18,6 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 import httpx
 
@@ -43,22 +42,30 @@ def sign_standard_webhook(
 
 def _is_disallowed_ip(ip_str: str) -> bool:
     addr = ipaddress.ip_address(ip_str)
-    return (
-        addr.is_private
-        or addr.is_loopback
-        or addr.is_link_local
-        or addr.is_multicast
-        or addr.is_reserved
-        or addr.is_unspecified
-    )
+    if not addr.is_global:
+        return True
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        return not addr.ipv4_mapped.is_global
+    return False
 
 
-def validate_webhook_url(url: str) -> None:
-    """Reject non-HTTPS, local, private, link-local, or metadata webhook URLs (SSRF guard)."""
-    parsed = urlparse(url)
-    if parsed.scheme.lower() != "https":
+def _format_pinned_host(pinned_ip: str) -> str:
+    return f"[{pinned_ip}]" if ":" in pinned_ip and not pinned_ip.startswith("[") else pinned_ip
+
+
+def validate_webhook_url(url: str) -> tuple[httpx.URL, str]:
+    """Reject non-HTTPS, local, private, CGNAT, link-local, or metadata webhook URLs (SSRF guard).
+
+    Returns the parsed httpx.URL and the first validated global IP address to pin.
+    """
+    try:
+        target = httpx.URL(url)
+    except httpx.InvalidURL as exc:
+        raise ValueError(f"Invalid delivery.url: {exc}") from exc
+
+    if target.scheme.lower() != "https":
         raise ValueError("Invalid delivery.url: must use https://")
-    host = (parsed.hostname or "").strip().lower()
+    host = target.raw_host.decode("ascii").strip().lower().strip("[]")
     if not host:
         raise ValueError("Invalid delivery.url: missing host")
     if host in {"localhost", "localhost.localdomain"} or host.endswith(
@@ -69,12 +76,12 @@ def validate_webhook_url(url: str) -> None:
     try:
         if _is_disallowed_ip(host):
             raise ValueError("Invalid delivery.url: private or loopback IP is forbidden")
-        return
+        return target, host
     except ValueError as exc:
         if "forbidden" in str(exc):
             raise
 
-    port = parsed.port or 443
+    port = target.port or 443
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except OSError as exc:
@@ -82,11 +89,47 @@ def validate_webhook_url(url: str) -> None:
 
     if not infos:
         raise ValueError("Invalid delivery.url: host did not resolve")
+    pinned_ip = ""
     for info in infos:
         sockaddr = info[4]
         ip_str = str(sockaddr[0]).split("%", maxsplit=1)[0]
         if _is_disallowed_ip(ip_str):
             raise ValueError("Invalid delivery.url: resolves to forbidden internal IP")
+        if not pinned_ip:
+            pinned_ip = ip_str
+    return target, pinned_ip
+
+
+async def _post_pinned_webhook(
+    url: str,
+    *,
+    content: str,
+    headers: dict[str, str],
+    client: httpx.AsyncClient | None = None,
+) -> httpx.Response:
+    """Validate and resolve a webhook URL immediately before POSTing to the pinned IP."""
+    target, pinned_ip = await asyncio.to_thread(validate_webhook_url, url)
+    original_host = target.raw_host.decode("ascii").strip("[]")
+    pinned_url = target.copy_with(host=_format_pinned_host(pinned_ip))
+    pinned_headers = {**headers, "Host": target.netloc.decode("ascii")}
+    extensions = {"sni_hostname": original_host}
+
+    if client is not None:
+        return await client.post(
+            pinned_url,
+            content=content,
+            headers=pinned_headers,
+            extensions=extensions,
+        )
+    async with httpx.AsyncClient(
+        timeout=10.0, follow_redirects=False, trust_env=False
+    ) as own_client:
+        return await own_client.post(
+            pinned_url,
+            content=content,
+            headers=pinned_headers,
+            extensions=extensions,
+        )
 
 
 @dataclass
@@ -221,8 +264,6 @@ class MCPEventManager:
         """Verify callback URL with a signed challenge and persist subscription."""
         if event_name != "task.assigned":
             raise ValueError(f"Unsupported event '{event_name}'. Supported: ['task.assigned']")
-        # A slow DNS server must not stop every other request.
-        await asyncio.to_thread(validate_webhook_url, url)
         if not secret:
             raise ValueError("delivery.secret is required")
 
@@ -245,19 +286,18 @@ class MCPEventManager:
             "X-MCP-Subscription-Id": subscription_id,
         }
 
-        async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
-            resp = await client.post(url, content=verify_body, headers=headers)
-            if resp.status_code >= 400:
-                raise ValueError(
-                    f"Callback verification failed with HTTP {resp.status_code}"
-                )
-            try:
-                resp_json = resp.json()
-            except Exception:
-                resp_json = {}
-            if isinstance(resp_json, dict) and "challenge" in resp_json:
-                if not secrets.compare_digest(str(resp_json["challenge"]), challenge):
-                    raise ValueError("Callback verification challenge mismatch")
+        resp = await _post_pinned_webhook(url, content=verify_body, headers=headers)
+        if resp.status_code >= 400:
+            raise ValueError(
+                f"Callback verification failed with HTTP {resp.status_code}"
+            )
+        try:
+            resp_json = resp.json()
+        except Exception:
+            resp_json = {}
+        if isinstance(resp_json, dict) and "challenge" in resp_json:
+            if not secrets.compare_digest(str(resp_json["challenge"]), challenge):
+                raise ValueError("Callback verification challenge mismatch")
 
         refresh_before = (
             (datetime.now(UTC) + timedelta(days=30))
@@ -384,7 +424,9 @@ class MCPEventManager:
                 }
             )
             pruned = False
-            async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
+            async with httpx.AsyncClient(
+                timeout=10.0, follow_redirects=False, trust_env=False
+            ) as client:
                 for sub in matching:
                     ts = str(int(time.time()))
                     sig = sign_standard_webhook(sub.secret, event_id, ts, event_body)
@@ -396,8 +438,11 @@ class MCPEventManager:
                         "X-MCP-Subscription-Id": sub.subscription_id,
                     }
                     try:
-                        resp = await client.post(
-                            sub.url, content=event_body, headers=headers
+                        resp = await _post_pinned_webhook(
+                            sub.url,
+                            content=event_body,
+                            headers=headers,
+                            client=client,
                         )
                         if resp.is_success:
                             delivered = True
@@ -416,6 +461,12 @@ class MCPEventManager:
                                 resp.status_code,
                                 resp.text,
                             )
+                    except ValueError as exc:
+                        logger.warning(
+                            "Blocked MCP event delivery to %s: %s",
+                            sub.subscription_id,
+                            exc,
+                        )
                     except httpx.HTTPError as exc:
                         logger.warning(
                             "Failed to deliver MCP event to %s: %s",
