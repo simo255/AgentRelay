@@ -22,6 +22,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from agentRelay.acp.roster import RosterBroker
 from agentRelay.auth import current_principal
 from agentRelay.bridges.dots_bridge import PROGRESS_RULE, reply_route, submit_route
+from agentRelay.config import DEFAULT_MCP_MAX_BODY_BYTES
 from agentRelay.core.agents import BOT_ID_SETTINGS, normalize_agent
 from agentRelay.core.apps import OTHER_APPS
 from agentRelay.core.clean import is_teammate
@@ -567,25 +568,62 @@ def subscription_agent(requested: Any) -> str:
     return principal.agent_id
 
 
+class _BodyTooLargeError(Exception):
+    """Raised when an incoming MCP POST request body exceeds the configured size limit."""
+
+
 class MCPEventsMiddleware:
     """ASGI middleware adding MCP Events (capability + events/list|subscribe|unsubscribe)."""
 
-    def __init__(self, app: ASGIApp, event_manager: MCPEventManager) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        event_manager: MCPEventManager,
+        max_body_bytes: int = DEFAULT_MCP_MAX_BODY_BYTES,
+    ) -> None:
         self.app = app
         self.event_manager = event_manager
+        self.max_body_bytes = max_body_bytes
+
+    def _content_length_exceeds_limit(self, scope: Scope) -> bool:
+        for name, value in scope.get("headers", []):
+            if name.lower() != b"content-length":
+                continue
+            try:
+                if int(value.decode("ascii").strip()) > self.max_body_bytes:
+                    return True
+            except (UnicodeDecodeError, ValueError):
+                continue
+        return False
 
     @staticmethod
-    async def _read_body(receive: Receive) -> bytes:
-        chunks: list[bytes] = []
+    def _payload_too_large_response() -> JSONResponse:
+        return JSONResponse(
+            {
+                "error": "payload_too_large",
+                "detail": "MCP request body exceeds maximum size",
+            },
+            status_code=413,
+        )
+
+    @staticmethod
+    async def _read_body(
+        receive: Receive,
+        max_body_bytes: int = DEFAULT_MCP_MAX_BODY_BYTES,
+    ) -> bytes:
+        data = bytearray()
         while True:
             message = await receive()
             if message["type"] == "http.request":
-                chunks.append(message.get("body", b""))
+                chunk = message.get("body", b"")
+                if len(data) + len(chunk) > max_body_bytes:
+                    raise _BodyTooLargeError()
+                data += chunk
                 if not message.get("more_body", False):
                     break
             elif message["type"] == "http.disconnect":
                 break
-        return b"".join(chunks)
+        return bytes(data)
 
     @staticmethod
     def _replay_receive(body: bytes) -> Receive:
@@ -612,7 +650,17 @@ class MCPEventsMiddleware:
             await self.app(scope, receive, send)
             return
 
-        body = await self._read_body(receive)
+        if self._content_length_exceeds_limit(scope):
+            resp = self._payload_too_large_response()
+            await resp(scope, receive, send)
+            return
+
+        try:
+            body = await self._read_body(receive, self.max_body_bytes)
+        except _BodyTooLargeError:
+            resp = self._payload_too_large_response()
+            await resp(scope, receive, send)
+            return
         try:
             payload = json.loads(body.decode("utf-8")) if body else {}
         except Exception:

@@ -228,7 +228,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Mount MCP Streamable HTTP server protected by Bearer / OAuth 2.1 middleware + MCP Events
     app.mount(
         "/mcp",
-        MCPAuthMiddleware(MCPEventsMiddleware(mcp_asgi_app, mcp_event_manager), auth_manager),
+        MCPAuthMiddleware(
+            MCPEventsMiddleware(
+                mcp_asgi_app,
+                mcp_event_manager,
+                max_body_bytes=cfg.mcp_max_body_bytes,
+            ),
+            auth_manager,
+        ),
     )
 
     class MCPPathNormalizeMiddleware:

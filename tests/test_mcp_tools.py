@@ -320,3 +320,159 @@ async def test_oauth_persistence_and_unknown_client_reconnect(
     reloaded = AuthManager(test_settings)
     assert "persisted-chatgpt-client" in reloaded.clients
     assert reloaded.verify_bearer_token(access_token) is True
+
+
+async def test_mcp_body_size_limit_end_to_end(test_settings) -> None:
+    from agentRelay.main import create_app
+
+    limit = 256
+    limited_settings = test_settings.model_copy(update={"mcp_max_body_bytes": limit})
+    app = create_app(limited_settings)
+    agent_headers = {"Authorization": "Bearer dots-only-token"}
+
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as ac:
+            # Normal request under the limit succeeds
+            ok = await ac.post(
+                "/mcp",
+                headers=agent_headers,
+                json={"jsonrpc": "2.0", "id": 1, "method": "events/list"},
+            )
+            assert ok.status_code == 200
+            assert ok.json()["result"]["resultType"] == "complete"
+
+            # Exact boundary size succeeds
+            base_payload = b'{"jsonrpc":"2.0","id":2,"method":"events/list"}'
+            exact_body = b" " * (limit - len(base_payload)) + base_payload
+            assert len(exact_body) == limit
+            exact = await ac.post(
+                "/mcp",
+                headers={**agent_headers, "Content-Type": "application/json"},
+                content=exact_body,
+            )
+            assert exact.status_code == 200
+            assert exact.json()["result"]["resultType"] == "complete"
+
+            # Oversized Content-Length request is rejected with 413
+            oversized_body = b" " * (limit - len(base_payload) + 1) + base_payload
+            too_big = await ac.post(
+                "/mcp",
+                headers={**agent_headers, "Content-Type": "application/json"},
+                content=oversized_body,
+            )
+            assert too_big.status_code == 413
+            assert too_big.json() == {
+                "error": "payload_too_large",
+                "detail": "MCP request body exceeds maximum size",
+            }
+
+            # Oversized chunked request without Content-Length is rejected with 413
+            async def oversized_chunks():
+                for _ in range(10):
+                    yield b" " * 64
+                yield base_payload
+
+            chunked = await ac.post(
+                "/mcp",
+                headers={**agent_headers, "Content-Type": "application/json"},
+                content=oversized_chunks(),
+            )
+            assert chunked.status_code == 413
+            assert chunked.json() == {
+                "error": "payload_too_large",
+                "detail": "MCP request body exceeds maximum size",
+            }
+
+
+async def test_mcp_events_middleware_body_limit_edge_cases(tmp_path) -> None:
+    import json
+
+    from agentRelay.mcp_server.events import MCPEventManager
+    from agentRelay.mcp_server.server import MCPEventsMiddleware
+
+    downstream_calls = 0
+
+    async def downstream_app(scope, receive, send) -> None:
+        nonlocal downstream_calls
+        downstream_calls += 1
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 200,
+                "headers": [(b"content-type", b"application/json")],
+            }
+        )
+        await send({"type": "http.response.body", "body": b'{"ok":true}', "more_body": False})
+
+    event_manager = MCPEventManager(subscriptions_path=str(tmp_path / "subs.json"))
+    middleware = MCPEventsMiddleware(downstream_app, event_manager, max_body_bytes=64)
+
+    async def run_request(headers: list[tuple[bytes, bytes]], chunks: list[bytes]):
+        sent: list[dict] = []
+        reads = 0
+
+        async def receive():
+            nonlocal reads
+            if reads < len(chunks):
+                chunk = chunks[reads]
+                reads += 1
+                return {
+                    "type": "http.request",
+                    "body": chunk,
+                    "more_body": reads < len(chunks),
+                }
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            sent.append(message)
+
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/mcp/",
+            "headers": headers,
+        }
+        await middleware(scope, receive, send)
+        status = next(m["status"] for m in sent if m["type"] == "http.response.start")
+        body = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+        return status, json.loads(body.decode("utf-8")), reads
+
+    # 1. Oversized Content-Length rejects before reading any body or calling downstream
+    status, payload, reads = await run_request(
+        headers=[(b"content-length", b"100")],
+        chunks=[b"x" * 100],
+    )
+    assert status == 413
+    assert payload["error"] == "payload_too_large"
+    assert reads == 0
+    assert downstream_calls == 0
+
+    # 2. Chunked request without Content-Length stops reading as soon as limit is exceeded
+    status, payload, reads = await run_request(
+        headers=[],
+        chunks=[b"a" * 40, b"b" * 40, b"c" * 40],
+    )
+    assert status == 413
+    assert payload["error"] == "payload_too_large"
+    assert reads == 2
+    assert downstream_calls == 0
+
+    # 3. Invalid Content-Length falls back to streaming counter: under-limit reaches downstream
+    status, payload, reads = await run_request(
+        headers=[(b"content-length", b"not-a-number")],
+        chunks=[b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}'],
+    )
+    assert status == 200
+    assert payload == {"ok": True}
+    assert downstream_calls == 1
+
+    # 4. Invalid Content-Length falls back to streaming counter: over-limit returns 413
+    status, payload, reads = await run_request(
+        headers=[(b"content-length", b"invalid")],
+        chunks=[b"a" * 33, b"b" * 33],
+    )
+    assert status == 413
+    assert payload["error"] == "payload_too_large"
+    assert downstream_calls == 1
+
