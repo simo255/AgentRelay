@@ -522,3 +522,27 @@ async def test_follow_up_computed_in_sql_and_scoped_active_events(panel, app_ins
     html = await panel()
     assert "Result from other bots" in html
     assert "Internal title" not in html
+
+
+async def test_exchange_shows_gemini_model_in_technical_details(panel, app_instance):
+    repo = app_instance.state.repository
+    task = await repo.create_task("mausbot", "gemini", "Model test", "Hi")
+    await repo.transition_task_status(task.id, {"queued"}, "completed", result="Just the reply")
+    await repo.log_event(
+        "gemini_model",
+        "gemini",
+        "mausbot",
+        payload_json={
+            "task_id": task.id,
+            "requested_effort": "medium",
+            "model": "4 Neon",
+            "resolved_mode_category": "MODE_CATEGORY_PRO",
+            "thinking_level": "THINKING_LEVEL_EXTENDED",
+        },
+    )
+
+    html = await panel(f"exchange/{task.id}")
+    assert "<dt>Model</dt>" in html
+    assert "4 Neon · MODE_CATEGORY_PRO · THINKING_LEVEL_EXTENDED (effort: medium)" in html
+    assert "gemini_model" in html
+    assert "<pre>Just the reply</pre>" in html

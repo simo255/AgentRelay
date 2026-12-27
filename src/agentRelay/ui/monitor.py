@@ -158,11 +158,26 @@ def exchange(
         if hasattr(task, "follow_up")
         else any(x in task.instructions for x in FOLLOW_UPS)
     )
+    model_evt = next((e for e in reversed(events) if e.event_type == "gemini_model"), None)
+    model_info: str | None = None
+    if model_evt is not None:
+        mp = model_evt.payload_json or {}
+        parts = [
+            str(mp.get(k) or "").strip()
+            for k in ("model", "resolved_mode_category", "thinking_level")
+            if str(mp.get(k) or "").strip()
+        ]
+        summary = " · ".join(parts)
+        req_eff = str(mp.get("requested_effort") or "").strip()
+        if req_eff:
+            summary = f"{summary} (effort: {req_eff})" if summary else f"effort: {req_eff}"
+        model_info = summary or None
     return {
         "task": task, "source": task.sender, "active": active,
         "state": state, "problem": problem, "total": total,
         "phases": phases, "follow_up": follow_up,
         "events": events, "offset": offset,
+        "model_info": model_info,
         "note": (progress.payload_json["note"] if active and progress
                  else task.error_message if state == "stopped" and task.error_message in REASONS
                  else None),

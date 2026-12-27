@@ -359,3 +359,73 @@ async def test_gemini_direct_passes_effort_from_context_refs(app_instance):
     assert seen[0][3] == "ultra"
     updated = await router.repository.get_task(task.id)
     assert updated is not None and updated.status == "completed" and updated.result == "Carbon OK"
+
+
+def test_send_extracts_model_metadata_and_parse_keeps_4_tuple():
+    frame = _frame("Hello")
+    resp = frame["data"]["generate"]["turn"]["response"]
+    resp["modelAttributionName"] = "4 Neon"
+    resp["resolvedModeCategory"] = "MODE_CATEGORY_PRO"
+    resp["thinkingLevel"] = "THINKING_LEVEL_EXTENDED"
+    raw = json.dumps(frame).encode()
+
+    # parse() stays a 4-tuple for backwards compatibility.
+    assert parse(raw, "turn", "agent-thread") == ("agent-thread", "", "b", "Hello")
+
+    def reply(request):
+        turn_id = json.loads(request.content)["variables"]["input"]["clientTurnId"]
+        return httpx.Response(
+            200,
+            content=json.dumps(frame).replace(
+                '"generate": {', f'"generate": {{"clientTurnId": "{turn_id}", '
+            ).encode(),
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(reply)) as client:
+        cand = send(client, Session("a", "b", "c"), "hi", page_checked=True)
+    assert cand.text == "Hello"
+    assert cand.model_name == "4 Neon"
+    assert cand.resolved_mode_category == "MODE_CATEGORY_PRO"
+    assert cand.thinking_level == "THINKING_LEVEL_EXTENDED"
+
+
+async def test_gemini_direct_logs_model_event_without_changing_reply(app_instance, caplog):
+    caplog.set_level("INFO")
+    router = app_instance.state.router
+    direct = GeminiDirect(router, "unused")
+
+    def deliver(prompt, thread_key=None, attachments=None, effort="low"):
+        direct._last_meta = {
+            "model": "4 Neon",
+            "resolved_mode_category": "MODE_CATEGORY_PRO",
+            "thinking_level": "THINKING_LEVEL_EXTENDED",
+        }
+        return "Pure answer"
+
+    direct._deliver = deliver
+    task = await router.repository.create_task(
+        "mausbot", "gemini", "Check model", "Say hello", reasoning_effort="medium"
+    )
+    direct.start(task)
+    await direct.jobs[task.id]
+
+    updated = await router.repository.get_task(task.id)
+    assert updated is not None and updated.result == "Pure answer"
+    assert "model=4 Neon" in caplog.text
+    assert "category=MODE_CATEGORY_PRO" in caplog.text
+    assert "thinking=THINKING_LEVEL_EXTENDED" in caplog.text
+
+    events = await router.repository.list_events(limit=50)
+    matched = [
+        e
+        for e in events
+        if e.event_type == "gemini_model" and e.payload_json.get("task_id") == task.id
+    ]
+    assert len(matched) == 1
+    assert matched[0].payload_json == {
+        "task_id": task.id,
+        "requested_effort": "medium",
+        "model": "4 Neon",
+        "resolved_mode_category": "MODE_CATEGORY_PRO",
+        "thinking_level": "THINKING_LEVEL_EXTENDED",
+    }

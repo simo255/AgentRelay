@@ -80,6 +80,8 @@ class GeminiDirect:
         self.closing = False
         # Version of the session file that Google refused. A new file is trusted again.
         self._refused: int | None = None
+        # Last model metadata returned by Google for the active turn (guarded by self.slot).
+        self._last_meta: dict[str, str] = {}
 
     def ready(self) -> bool:
         return self.session_path.is_file()
@@ -180,6 +182,14 @@ class GeminiDirect:
             if effort and effort != GEMINI_DEFAULT_EFFORT:
                 send_kwargs["effort"] = effort
             reply = send(client, session, prompt, **send_kwargs)
+            meta: dict[str, str] = {}
+            if getattr(reply, "model_name", ""):
+                meta["model"] = reply.model_name
+            if getattr(reply, "resolved_mode_category", ""):
+                meta["resolved_mode_category"] = reply.resolved_mode_category
+            if getattr(reply, "thinking_level", ""):
+                meta["thinking_level"] = reply.thinking_level
+            self._last_meta = meta
             if reply.request and reply.response:
                 if thread_key:
                     save_thread(
@@ -272,6 +282,8 @@ class GeminiDirect:
                 return
             await self.slot.acquire()
             work = None
+            model_meta: dict[str, str] = {}
+            effort = "low"
             try:
                 current = await self.router.repository.get_task(task.id)
                 if not current or current.status not in {"queued", "dispatched"}:
@@ -287,6 +299,7 @@ class GeminiDirect:
                 turn = channel.binding.turn if channel else None
                 thread_key = getattr(current, "thread_key", None)
                 effort = self._reasoning_effort(current)
+                self._last_meta = {}
                 attachments = await asyncio.to_thread(self._load_attachments, current)
                 work = asyncio.ensure_future(
                     asyncio.to_thread(
@@ -298,9 +311,28 @@ class GeminiDirect:
                     )
                 )
                 answer = without_cards(await asyncio.shield(work))
+                model_meta = dict(self._last_meta)
             finally:
                 self._release(work)
             self._refused = None
+            logger.info(
+                "Gemini reply task=%s effort=%s model=%s category=%s thinking=%s",
+                task.id,
+                effort,
+                model_meta.get("model") or "-",
+                model_meta.get("resolved_mode_category") or "-",
+                model_meta.get("thinking_level") or "-",
+            )
+            await self.router.repository.log_event(
+                event_type="gemini_model",
+                source_agent="gemini",
+                target_agent=current.from_agent,
+                payload_json={
+                    "task_id": task.id,
+                    "requested_effort": effort,
+                    **model_meta,
+                },
+            )
             # The user approves in Gemini, so other messages must not wait for that.
             if not answer and channel and await self._approved(task.id, channel):
                 answer = "I passed on your message. The reply will arrive here."

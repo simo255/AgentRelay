@@ -154,6 +154,9 @@ class Candidate:
     text: str = field(repr=False)
     elapsed: float
     turn: str
+    model_name: str = ""
+    resolved_mode_category: str = ""
+    thinking_level: str = ""
 
 
 def upload_blob(client: Any, session: Session, data: bytes, mime_type: str) -> str:
@@ -346,15 +349,19 @@ def _validate_scope(
     return conversation
 
 
-def parse(raw: bytes | bytearray, turn: str, expected: str) -> tuple[str, str, str, str]:
-    """Extract (conversation_id, request_id, response_id, answer_text) from a stream.
+def _parse_with_meta(
+    raw: bytes | bytearray, turn: str, expected: str
+) -> tuple[str, str, str, str, dict[str, str]]:
+    """Extract reply identifiers, answer text, and model attribution metadata.
 
+    Model attribution field extraction adapted from https://github.com/xsser/agx.
     The last completed text wins. What follows a completed answer never loses it.
     """
     conversation: str | None = None
     request_id = ""
     response_id = ""
     final_answer: str | None = None
+    model_meta: dict[str, str] = {}
 
     for item in frames(raw):
         if not isinstance(item, dict) or item.get("errors") or item.get("error"):
@@ -387,6 +394,15 @@ def parse(raw: bytes | bytearray, turn: str, expected: str) -> tuple[str, str, s
         )
         request_id = ids_node.get("requestId") or request_id
 
+        for src_key, dst_key in (
+            ("modelAttributionName", "model_name"),
+            ("resolvedModeCategory", "resolved_mode_category"),
+            ("thinkingLevel", "thinking_level"),
+        ):
+            val = resp_node.get(src_key)
+            if isinstance(val, str) and val.strip():
+                model_meta[dst_key] = val.strip()
+
         # Intermediate frames may carry text; accept only completed turns.
         if phase != "COMPLETED":
             continue
@@ -406,12 +422,30 @@ def parse(raw: bytes | bytearray, turn: str, expected: str) -> tuple[str, str, s
         if len(choices) != 1:
             raise Rejected("missing or ambiguous reply")
 
-        final_answer = _extract_reply_text(choices[0])
-        response_id = choices[0].get("responseId") or response_id
+        chosen = choices[0]
+        for src_key, dst_key in (
+            ("modelAttributionName", "model_name"),
+            ("resolvedModeCategory", "resolved_mode_category"),
+            ("thinkingLevel", "thinking_level"),
+        ):
+            val = chosen.get(src_key)
+            if isinstance(val, str) and val.strip():
+                model_meta[dst_key] = val.strip()
+
+        final_answer = _extract_reply_text(chosen)
+        response_id = chosen.get("responseId") or response_id
 
     if not final_answer or not conversation:
         raise Rejected("missing final reply or conversation")
-    return conversation, request_id, response_id, final_answer
+    return conversation, request_id, response_id, final_answer, model_meta
+
+
+def parse(raw: bytes | bytearray, turn: str, expected: str) -> tuple[str, str, str, str]:
+    """Extract (conversation_id, request_id, response_id, answer_text) from a stream.
+
+    The last completed text wins. What follows a completed answer never loses it.
+    """
+    return _parse_with_meta(raw, turn, expected)[:4]
 
 
 def _read_bounded(response: Any, max_bytes: int, deadline: float | None = None) -> bytes:
@@ -499,7 +533,19 @@ def send(
         raw = _read_bounded(response, MAX_STREAM_BYTES, deadline=started + spec.turn_sec)
 
     try:
-        cid, request_id, response_id, answer = parse(raw, turn, session.conversation)
+        cid, request_id, response_id, answer, model_meta = _parse_with_meta(
+            raw, turn, session.conversation
+        )
     except (ValueError, TypeError, AttributeError) as exc:
         raise Rejected("invalid stream") from exc
-    return Candidate(cid, request_id, response_id, answer, time.monotonic() - started, turn)
+    return Candidate(
+        cid,
+        request_id,
+        response_id,
+        answer,
+        time.monotonic() - started,
+        turn,
+        model_name=model_meta.get("model_name", ""),
+        resolved_mode_category=model_meta.get("resolved_mode_category", ""),
+        thinking_level=model_meta.get("thinking_level", ""),
+    )

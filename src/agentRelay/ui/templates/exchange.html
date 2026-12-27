@@ -30,6 +30,7 @@
 <dt>Status</dt><dd><code>{{ t.status }}</code></dd>
 <dt>Agents</dt><dd><code>{{ x.source }} → {{ t.to_agent }}</code></dd>
 <dt>Origin</dt><dd>{{ 'MCP or REST call' if t.notify_origin else sender ~ ' chat (ACP)' }}</dd>
+{% if x.model_info %}<dt>Model</dt><dd><code>{{ x.model_info }}</code></dd>{% endif %}
 {% if t.error_message %}<dt>Error</dt><dd><code>{{ t.error_message }}</code></dd>{% endif %}</dl>
 <h3>Events</h3>
 <ol class="events">{% for e in x.events %}<li><span>+{{ '%.1f'|format(x.offset(e)) }} s</span><code>{{ e.event_type }}</code><pre>{{ e.payload_json|tojson }}</pre></li>{% else %}<li>No events recorded.</li>{% endfor %}</ol>
