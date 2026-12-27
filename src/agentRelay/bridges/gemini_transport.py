@@ -6,6 +6,7 @@ profiles, spawns a browser, or retries a request whose delivery is uncertain.
 
 from __future__ import annotations
 
+import base64
 import json
 import time
 import uuid
@@ -36,6 +37,60 @@ class SignedOut(Rejected):
     """Google requires a fresh sign-in. Raised before sending a message."""
 
 
+_CAPABILITIES = (4, 33, 22, 6, 16, 19, 20, 38)
+
+
+@dataclass(frozen=True)
+class EffortSpec:
+    mode_category_enum: str
+    mode_category_num: int
+    thinking_level_enum: str
+    thinking_level_num: int
+    turn_sec: int
+
+
+# BG3 mode categories and thinking levels (from https://github.com/xsser/agx).
+# Note: Google silently downgrades THINKING_LEVEL_DEEP_THINK (3) to STANDARD (1),
+# so THINKING_LEVEL_EXTENDED (2) is the highest effective thinking level.
+GEMINI_EFFORT_SPECS: dict[str, EffortSpec] = {
+    "default": EffortSpec("", 1, "", 0, TURN_SEC),
+    "neon": EffortSpec("MODE_CATEGORY_PRO", 3, "THINKING_LEVEL_EXTENDED", 2, 300),
+    "carbon": EffortSpec("MODE_CATEGORY_ULTRA", 8, "THINKING_LEVEL_MEDIUM", 4, 420),
+    "carbon-high": EffortSpec("MODE_CATEGORY_ULTRA", 8, "THINKING_LEVEL_EXTENDED", 2, 600),
+}
+
+
+def _encode_varint(value: int) -> bytes:
+    out = bytearray()
+    current = int(value)
+    while True:
+        byte = current & 0x7F
+        current >>= 7
+        out.append(byte | 0x80 if current else byte)
+        if not current:
+            return bytes(out)
+
+
+def _pv(field_num: int, value: int) -> bytes:
+    return _encode_varint((field_num << 3) | 0) + _encode_varint(value)
+
+
+def _pb(field_num: int, data: bytes) -> bytes:
+    return _encode_varint((field_num << 3) | 2) + _encode_varint(len(data)) + data
+
+
+def _ps(field_num: int, text: str) -> bytes:
+    return _pb(field_num, text.encode("utf-8"))
+
+
+def _pp(field_num: int, values: tuple[int, ...]) -> bytes:
+    return _pb(field_num, b"".join(_encode_varint(v) for v in values))
+
+
+def _b64(data: bytes) -> str:
+    return base64.b64encode(data).decode("ascii")
+
+
 @dataclass(frozen=True, repr=False)
 class Session:
     """Authorized session tokens and optional conversation continuation markers."""
@@ -49,6 +104,42 @@ class Session:
     upload_feed: str = ""
     upload_pctx: str = ""
     upload_url: str = ""
+    bl: str = ""
+    locale: str = "en-US"
+    f_sid: str = ""
+    snlm0e: str = ""
+    available_models: tuple[tuple[str, str], ...] = ()
+
+
+def mode_id_for(session: Session, mode_category_enum: str) -> str:
+    """Return the account's modeId matching mode_category_enum, or empty string."""
+    if not mode_category_enum:
+        return ""
+    for cat, mid in session.available_models:
+        if cat == mode_category_enum and mid:
+            return mid
+    return ""
+
+
+def _build_ext_headers(session: Session, turn: str, spec: EffortSpec) -> dict[str, str]:
+    """Encode BG3 x-goog-ext-* binary headers (adapted from https://github.com/xsser/agx)."""
+    raw = _pv(1, 1)
+    if mid := mode_id_for(session, spec.mode_category_enum):
+        raw += _ps(5, mid)
+    raw += _ps(7, session.locale or "en-US")
+    raw += _pp(9, _CAPABILITIES)
+    raw += _pv(15, spec.mode_category_num)
+    if spec.thinking_level_num > 0:
+        raw += _pv(16, spec.thinking_level_num)
+    raw += _ps(17, str(uuid.uuid4()))
+    raw += _pb(18, _ps(1, session.bl))
+    raw += _ps(28, "UTC")
+    return {
+        "x-goog-ext-525001261-bin": _b64(raw),
+        "x-goog-ext-73010989-bin": _b64(_pv(1, 0)),
+        "x-goog-ext-525005358-bin": _b64(_ps(1, turn) + _pv(2, 1)),
+        "x-goog-ext-73010990-bin": _b64(_pv(1, 0) + _pv(2, 0) + _pv(3, 0)),
+    }
 
 
 @dataclass(frozen=True)
@@ -140,6 +231,8 @@ def payload(
     turn: str,
     session: Session,
     attachments: list[dict[str, Any]] | None = None,
+    *,
+    effort: str = "default",
 ) -> dict[str, Any]:
     """Build the GraphQL subscription request body for one Agent turn.
 
@@ -168,6 +261,14 @@ def payload(
         "clientTurnId": turn,
         "identifiers": identifiers,
     }
+    if effort and effort != "default":
+        spec = GEMINI_EFFORT_SPECS.get(effort, GEMINI_EFFORT_SPECS["default"])
+        if spec.mode_category_enum:
+            request_body["requestedModeCategory"] = spec.mode_category_enum
+            if mid := mode_id_for(session, spec.mode_category_enum):
+                request_body["requestedModeId"] = mid
+        if spec.thinking_level_enum:
+            request_body["requestedThinkingLevel"] = spec.thinking_level_enum
     return {
         "querySignature": session.signature,
         "variables": {
@@ -346,6 +447,7 @@ def send(
     *,
     page_checked: bool = False,
     attachments: list[tuple[str, str, bytes]] | None = None,
+    effort: str = "default",
 ) -> Candidate:
     """Send one prompt to Gemini Agent and return the completed Candidate reply."""
     if not prompt.strip():
@@ -370,6 +472,7 @@ def send(
         ]
 
     turn = str(uuid.uuid4())
+    spec = GEMINI_EFFORT_SPECS.get(effort or "default", GEMINI_EFFORT_SPECS["default"])
     headers = {
         "Origin": ORIGIN,
         "Referer": AGENT,
@@ -377,17 +480,19 @@ def send(
         "X-Framework-XSRF-Token": session.xsrf,
         "x-goog-ext-525001261-bin": session.client_context,
     }
+    if effort and effort != "default" and session.bl:
+        headers.update(_build_ext_headers(session, turn, spec))
     with client.stream(
         "POST",
         ENDPOINT,
         headers=headers,
-        json=payload(prompt, turn, session, attachments=query_attachments),
+        json=payload(prompt, turn, session, attachments=query_attachments, effort=effort),
         follow_redirects=False,
-        timeout=90,
+        timeout=max(90, spec.turn_sec),
     ) as response:
         if response.status_code != 200 or str(response.url) != ENDPOINT:
             raise Rejected("delivery unconfirmed")
-        raw = _read_bounded(response, MAX_STREAM_BYTES, deadline=started + TURN_SEC)
+        raw = _read_bounded(response, MAX_STREAM_BYTES, deadline=started + spec.turn_sec)
 
     try:
         cid, request_id, response_id, answer = parse(raw, turn, session.conversation)

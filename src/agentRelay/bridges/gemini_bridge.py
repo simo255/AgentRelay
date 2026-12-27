@@ -7,12 +7,19 @@ import inspect
 import logging
 import re
 import time
+from dataclasses import replace
 from pathlib import Path
 
 from agentRelay.bridges.gemini_browser import refresh_session
-from agentRelay.bridges.gemini_session import open_session, save_thread
+from agentRelay.bridges.gemini_session import (
+    fetch_available_models,
+    open_session,
+    save_available_models,
+    save_thread,
+)
 from agentRelay.bridges.gemini_transport import Rejected, SignedOut, send
 from agentRelay.bridges.inbox_bridge import InboxBridge
+from agentRelay.core.agents import GEMINI_EFFORT_VALUES
 from agentRelay.core.clean import is_background, is_teammate
 from agentRelay.core.schemas import DispatchResult, TaskRead
 
@@ -135,11 +142,20 @@ class GeminiDirect:
         for fid in self._file_ids(task):
             self.files.delete_private(fid)
 
+    def _reasoning_effort(self, task) -> str:
+        for ref in getattr(task, "context_refs", None) or []:
+            if isinstance(ref, str) and ref.startswith("effort:"):
+                val = ref.removeprefix("effort:").strip().lower()
+                if val in GEMINI_EFFORT_VALUES:
+                    return val
+        return "default"
+
     def _deliver_once(
         self,
         prompt,
         thread_key: str | None = None,
         attachments: list[tuple[str, str, bytes]] | None = None,
+        effort: str = "default",
     ):
         ctx = (
             open_session(self.session_path, thread_key=thread_key)
@@ -147,12 +163,23 @@ class GeminiDirect:
             else open_session(self.session_path)
         )
         with ctx as (client, session):
+            if (
+                effort
+                and effort != "default"
+                and not getattr(session, "available_models", ())
+                and getattr(session, "bl", "")
+            ):
+                models = fetch_available_models(client, session)
+                if models:
+                    session = replace(session, available_models=models)
+                    save_available_models(self.session_path, models)
             # open_session has just checked the Agent page. Loading it again only adds a wait.
-            reply = (
-                send(client, session, prompt, page_checked=True, attachments=attachments)
-                if attachments
-                else send(client, session, prompt, page_checked=True)
-            )
+            send_kwargs: dict[str, object] = {"page_checked": True}
+            if attachments:
+                send_kwargs["attachments"] = attachments
+            if effort and effort != "default":
+                send_kwargs["effort"] = effort
+            reply = send(client, session, prompt, **send_kwargs)
             if reply.request and reply.response:
                 if thread_key:
                     save_thread(
@@ -178,9 +205,12 @@ class GeminiDirect:
         prompt,
         thread_key: str | None = None,
         attachments: list[tuple[str, str, bytes]] | None = None,
+        effort: str = "default",
     ):
         try:
-            return self._deliver_once(prompt, thread_key=thread_key, attachments=attachments)
+            return self._deliver_once(
+                prompt, thread_key=thread_key, attachments=attachments, effort=effort
+            )
         except SignedOut:
             if not self.profile_path:
                 raise
@@ -190,19 +220,24 @@ class GeminiDirect:
                 self.session_path,
                 user=self.chrome_user or None,
             )
-            return self._deliver_once(prompt, thread_key=thread_key, attachments=attachments)
+            return self._deliver_once(
+                prompt, thread_key=thread_key, attachments=attachments, effort=effort
+            )
 
     def _invoke_deliver(
         self,
         prompt: str,
         thread_key: str | None = None,
         attachments: list[tuple[str, str, bytes]] | None = None,
+        effort: str = "default",
     ):
         params = list(inspect.signature(self._deliver).parameters.values())
         has_var = any(
             p.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
             for p in params
         )
+        if effort and effort != "default" and (has_var or len(params) >= 4):
+            return self._deliver(prompt, thread_key, attachments, effort)
         if attachments and (has_var or len(params) >= 3):
             return self._deliver(prompt, thread_key, attachments)
         if thread_key is not None and (has_var or len(params) >= 2):
@@ -251,6 +286,7 @@ class GeminiDirect:
                     channel = self.roster.channels.get(task.id)
                 turn = channel.binding.turn if channel else None
                 thread_key = getattr(current, "thread_key", None)
+                effort = self._reasoning_effort(current)
                 attachments = await asyncio.to_thread(self._load_attachments, current)
                 work = asyncio.ensure_future(
                     asyncio.to_thread(
@@ -258,6 +294,7 @@ class GeminiDirect:
                         task_prompt(current, turn),
                         thread_key,
                         attachments,
+                        effort,
                     )
                 )
                 answer = without_cards(await asyncio.shield(work))

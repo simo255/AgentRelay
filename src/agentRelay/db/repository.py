@@ -91,13 +91,20 @@ class AgentRelayRepository:
         thread_key: str | None = None,
         muse_direct: bool = False,
         attachment_ids: Sequence[str] = (),
+        reasoning_effort: str | None = None,
     ) -> TaskRead:
         """Insert a new queued task."""
         async with self._session_factory() as session:
             now = utc_now()
-            refs = (["muse_ws"] if muse_direct else []) + [
-                f"file:{fid}" for fid in attachment_ids
-            ]
+            refs = (
+                (["muse_ws"] if muse_direct else [])
+                + (
+                    [f"effort:{reasoning_effort}"]
+                    if reasoning_effort and reasoning_effort != "default"
+                    else []
+                )
+                + [f"file:{fid}" for fid in attachment_ids]
+            )
             row = Task(
                 id=str(uuid4()),
                 parent_task_id=parent_task_id,

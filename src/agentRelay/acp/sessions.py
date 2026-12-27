@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from agentRelay.core.agents import GEMINI_EFFORT_VALUES
+
 logger = logging.getLogger(__name__)
 
 MAX_HISTORY_TURNS = 10
@@ -38,6 +40,7 @@ class ACPSession:
     group_key: str = ""
     group_name: str = ""
     thread_generation: int = 0
+    reasoning_effort: str = "default"
 
     def __setattr__(self, name: str, value: Any) -> None:
         object.__setattr__(self, name, value)
@@ -84,6 +87,7 @@ def _session_to_dict(session: ACPSession) -> dict[str, Any]:
         "group_key": session.group_key,
         "group_name": session.group_name,
         "thread_generation": session.thread_generation,
+        "reasoning_effort": session.reasoning_effort,
     }
 
 
@@ -91,6 +95,8 @@ def _parse_session(item: dict[str, Any], now: float) -> ACPSession | None:
     sid = str(item.get("session_id", ""))
     if not sid:
         return None
+    raw_effort = str(item.get("reasoning_effort") or "default").strip().lower()
+    reasoning_effort = raw_effort if raw_effort in GEMINI_EFFORT_VALUES else "default"
     return ACPSession(
         session_id=sid,
         target_agent=str(item.get("target_agent", "dots")),
@@ -111,6 +117,7 @@ def _parse_session(item: dict[str, Any], now: float) -> ACPSession | None:
         group_key=str(item.get("group_key") or ""),
         group_name=str(item.get("group_name") or ""),
         thread_generation=max(0, int(item.get("thread_generation") or 0)),
+        reasoning_effort=reasoning_effort,
     )
 
 

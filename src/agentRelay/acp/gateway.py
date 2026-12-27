@@ -21,7 +21,15 @@ from agentRelay.acp.apps import connect_tools, local_reply, message_text, prompt
 from agentRelay.acp.attachments import Attachment, extract_attachments, format_attachments
 from agentRelay.acp.base import Access, ChatTools, Turn
 from agentRelay.acp.sessions import ACPSession, ACPSessionStore
-from agentRelay.core.agents import AGENTS, BOT_ID_SETTINGS, CHAT_AGENTS, GEMINI_NOT_STOPPED
+from agentRelay.core.agents import (
+    AGENTS,
+    BOT_ID_SETTINGS,
+    CHAT_AGENTS,
+    GEMINI_EFFORT_LABELS,
+    GEMINI_EFFORT_OPTIONS,
+    GEMINI_EFFORT_VALUES,
+    GEMINI_NOT_STOPPED,
+)
 from agentRelay.core.apps import app_from_client
 
 logger = logging.getLogger(__name__)
@@ -63,8 +71,12 @@ def _available_commands(target_agent: str) -> list[dict[str, Any]]:
     return commands
 
 
-def _config_options(current_target: str, locked: bool = False) -> list[dict[str, Any]]:
-    return [
+def _config_options(
+    current_target: str,
+    locked: bool = False,
+    reasoning_effort: str = "default",
+) -> list[dict[str, Any]]:
+    options: list[dict[str, Any]] = [
         {
             "id": "model",
             "name": "Target Agent",
@@ -77,6 +89,23 @@ def _config_options(current_target: str, locked: bool = False) -> list[dict[str,
             ],
         }
     ]
+    if current_target == "gemini":
+        current_effort = (
+            reasoning_effort if reasoning_effort in GEMINI_EFFORT_VALUES else "default"
+        )
+        options.append(
+            {
+                "id": "thought_level",
+                "name": "Reasoning Effort",
+                "type": "select",
+                "category": "thought_level",
+                "currentValue": current_effort,
+                "options": [
+                    {"value": val, "name": label} for val, label in GEMINI_EFFORT_OPTIONS
+                ],
+            }
+        )
+    return options
 
 
 class ACPGateway:
@@ -226,6 +255,11 @@ class ACPGateway:
             lines.append(f"- ⚠️ {data['issue_title']}")
         if session.target_agent == "gemini" and session.thread_generation > 0:
             lines.append(f"- Conversation: #{session.thread_generation + 1} (reset via /new)")
+        if session.target_agent == "gemini" and session.reasoning_effort != "default":
+            label = GEMINI_EFFORT_LABELS.get(
+                session.reasoning_effort, session.reasoning_effort
+            )
+            lines.append(f"- Reasoning effort: {label}")
         if data.get("version"):
             lines.append(f"- AgentRelay: `{data['version']}`")
         await self._emit_text_chunk(sid, "\n".join(lines))
@@ -306,6 +340,12 @@ class ACPGateway:
         }
         if attachment_ids:
             payload["attachment_ids"] = list(attachment_ids)
+        if (
+            session.target_agent == "gemini"
+            and session.reasoning_effort in GEMINI_EFFORT_VALUES
+            and session.reasoning_effort != "default"
+        ):
+            payload["reasoning_effort"] = session.reasoning_effort
         if self.app:
             payload["app"] = self.app
         resp = await self._post_when_up(client, session.session_id, "/api/tasks", json=payload)
@@ -700,7 +740,9 @@ class ACPGateway:
                 req_id,
                 {
                     "sessionId": session.session_id,
-                    "configOptions": _config_options(session.target_agent, self.locked),
+                    "configOptions": _config_options(
+                        session.target_agent, self.locked, session.reasoning_effort
+                    ),
                 },
             )
             return
@@ -724,7 +766,9 @@ class ACPGateway:
                 req_id,
                 {
                     "sessionId": session.session_id,
-                    "configOptions": _config_options(session.target_agent, self.locked),
+                    "configOptions": _config_options(
+                        session.target_agent, self.locked, session.reasoning_effort
+                    ),
                 },
             )
             return
@@ -734,6 +778,28 @@ class ACPGateway:
             session = await self.store.get_async(session_id)
             if session is None:
                 await self._reply_error(req_id, -32002, f"Session not found: {session_id}")
+                return
+            config_id = str(params.get("configId") or "").strip().lower()
+            if method == "session/set_config_option" and config_id in {
+                "thought_level",
+                "reasoning_effort",
+            }:
+                candidate = str(params.get("value") or "").strip().lower()
+                if candidate not in GEMINI_EFFORT_VALUES:
+                    await self._reply_error(
+                        req_id, -32602, f"Unsupported reasoning effort: {candidate}"
+                    )
+                    return
+                session.reasoning_effort = candidate
+                await self.store.save_async(session.session_id)
+                await self._reply(
+                    req_id,
+                    {
+                        "configOptions": _config_options(
+                            session.target_agent, self.locked, session.reasoning_effort
+                        )
+                    },
+                )
                 return
             candidate = str(params.get("value") or params.get("modelId") or "").strip().lower()
             if self.locked and candidate != self.default_target:
@@ -746,7 +812,11 @@ class ACPGateway:
                 await self.store.save_async(session.session_id)
             await self._reply(
                 req_id,
-                {"configOptions": _config_options(session.target_agent, self.locked)},
+                {
+                    "configOptions": _config_options(
+                        session.target_agent, self.locked, session.reasoning_effort
+                    )
+                },
             )
             return
 

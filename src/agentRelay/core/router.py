@@ -158,6 +158,7 @@ class AgentRouter:
         app: str | None = None,
         thread_key: str | None = None,
         attachment_ids: list[str] | tuple[str, ...] = (),
+        reasoning_effort: str | None = None,
         caller_principal: AuthenticatedPrincipal | None = None,
         muse_private: bool = False,
     ) -> tuple[TaskRead, DispatchResult | None]:
@@ -181,6 +182,7 @@ class AgentRouter:
             app=app,
             thread_key=thread_key,
             attachment_ids=attachment_ids,
+            reasoning_effort=reasoning_effort,
             muse_direct=bool(
                 self.muse_direct and to_agent == "muse" and from_agent == "mausbot"
                 and not notify_origin
@@ -213,11 +215,20 @@ class AgentRouter:
         """Send a new message by the same route. Its reply cannot return to the old chat."""
         if task.status not in {"completed", "failed"}:
             raise ValueError("This message is still open")
+        effort = next(
+            (
+                ref.removeprefix("effort:")
+                for ref in task.context_refs
+                if ref.startswith("effort:")
+            ),
+            None,
+        )
         copy, _ = await self.assign_task(
             task.from_agent, task.to_agent, title, instructions,
             notify_origin=task.notify_origin, app=task.app,
             # A group message never enters Muse's private chat.
             muse_private="muse_ws" in task.context_refs,
+            reasoning_effort=effort,
             attachment_ids=[
                 ref.removeprefix("file:")
                 for ref in task.context_refs

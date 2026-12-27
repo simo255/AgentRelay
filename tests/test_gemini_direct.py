@@ -173,3 +173,186 @@ async def test_log_says_why_a_reply_was_refused(app_instance, caplog):
     await direct.jobs[task.id]
     assert "turn blocked or interrupted: HANDED_OFF" in caplog.text
     assert "private text" not in caplog.text
+
+
+def _decode_proto_fields(data: bytes) -> dict[int, list[int | bytes]]:
+    """Minimal protobuf wire decoder for verifying x-goog-ext-525001261-bin."""
+    out: dict[int, list[int | bytes]] = {}
+    pos = 0
+    n = len(data)
+    while pos < n:
+        key = 0
+        shift = 0
+        while True:
+            b = data[pos]
+            pos += 1
+            key |= (b & 0x7F) << shift
+            if not (b & 0x80):
+                break
+            shift += 7
+        field_num, wire_type = key >> 3, key & 0x7
+        if wire_type == 0:
+            val = 0
+            shift = 0
+            while True:
+                b = data[pos]
+                pos += 1
+                val |= (b & 0x7F) << shift
+                if not (b & 0x80):
+                    break
+                shift += 7
+            out.setdefault(field_num, []).append(val)
+        elif wire_type == 2:
+            length = 0
+            shift = 0
+            while True:
+                b = data[pos]
+                pos += 1
+                length |= (b & 0x7F) << shift
+                if not (b & 0x80):
+                    break
+                shift += 7
+            out.setdefault(field_num, []).append(data[pos : pos + length])
+            pos += length
+        else:
+            raise AssertionError(f"unexpected wire type {wire_type}")
+    return out
+
+
+def test_default_effort_keeps_payload_and_headers_unchanged():
+    from agentRelay.bridges.gemini_transport import payload
+
+    session = Session(
+        "xsrf",
+        "ctx",
+        "sig",
+        bl="boq_bl",
+        available_models=(("MODE_CATEGORY_ULTRA", "hex-ultra"),),
+    )
+    body = payload("hi", "turn-1", session, effort="default")
+    req = body["variables"]["input"]["request"]
+    assert "requestedModeCategory" not in req
+    assert "requestedModeId" not in req
+    assert "requestedThinkingLevel" not in req
+
+    seen_headers = {}
+
+    def reply(request):
+        seen_headers.update(dict(request.headers))
+        turn_id = json.loads(request.content)["variables"]["input"]["clientTurnId"]
+        return httpx.Response(
+            200,
+            content=json.dumps(_frame("OK")).replace(
+                '"generate": {', f'"generate": {{"clientTurnId": "{turn_id}", '
+            ).encode(),
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(reply)) as client:
+        send(client, session, "hi", page_checked=True, effort="default")
+    assert seen_headers["x-goog-ext-525001261-bin"] == "ctx"
+    assert "x-goog-ext-525005358-bin" not in seen_headers
+
+
+@pytest.mark.parametrize(
+    "effort, expected_cat, expected_cat_num, expected_think, expected_think_num, expected_mid",
+    [
+        ("neon", "MODE_CATEGORY_PRO", 3, "THINKING_LEVEL_EXTENDED", 2, "hex-pro"),
+        ("carbon", "MODE_CATEGORY_ULTRA", 8, "THINKING_LEVEL_MEDIUM", 4, "hex-ultra"),
+        ("carbon-high", "MODE_CATEGORY_ULTRA", 8, "THINKING_LEVEL_EXTENDED", 2, "hex-ultra"),
+    ],
+)
+def test_effort_sets_graphql_fields_and_ext_headers(
+    effort,
+    expected_cat,
+    expected_cat_num,
+    expected_think,
+    expected_think_num,
+    expected_mid,
+):
+    import base64
+
+    from agentRelay.bridges.gemini_transport import payload
+
+    session = Session(
+        "xsrf",
+        "ctx",
+        "sig",
+        bl="boq_test_bl",
+        locale="en-US",
+        available_models=(
+            ("MODE_CATEGORY_PRO", "hex-pro"),
+            ("MODE_CATEGORY_ULTRA", "hex-ultra"),
+        ),
+    )
+    body = payload("hi", "turn-1", session, effort=effort)
+    req = body["variables"]["input"]["request"]
+    assert req["requestedModeCategory"] == expected_cat
+    assert req["requestedModeId"] == expected_mid
+    assert req["requestedThinkingLevel"] == expected_think
+
+    seen_headers = {}
+
+    def reply(request):
+        seen_headers.update(dict(request.headers))
+        turn_id = json.loads(request.content)["variables"]["input"]["clientTurnId"]
+        return httpx.Response(
+            200,
+            content=json.dumps(_frame("OK")).replace(
+                '"generate": {', f'"generate": {{"clientTurnId": "{turn_id}", '
+            ).encode(),
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(reply)) as client:
+        found = send(client, session, "hi", page_checked=True, effort=effort)
+    assert found.text == "OK"
+    decoded = _decode_proto_fields(base64.b64decode(seen_headers["x-goog-ext-525001261-bin"]))
+    assert decoded[5] == [expected_mid.encode("utf-8")]
+    assert decoded[15] == [expected_cat_num]
+    assert decoded[16] == [expected_think_num]
+    assert "x-goog-ext-73010989-bin" in seen_headers
+    assert "x-goog-ext-525005358-bin" in seen_headers
+    assert "x-goog-ext-73010990-bin" in seen_headers
+
+
+def test_fetch_available_models_parses_otaq7b():
+    from agentRelay.bridges.gemini_session import fetch_available_models
+
+    inner = [None] * 16
+    pro_item = ["mid-pro", "4 Neon", "Pro model"] + [None] * 14 + [3]
+    ultra_item = ["mid-ultra", "4 Carbon", "Ultra model"] + [None] * 14 + [8]
+    inner[15] = [pro_item, ultra_item]
+    outer = json.dumps([["wrb.fr", "otAQ7b", json.dumps(inner), None, None, None, "generic"]])
+    body = f")]}}'\n{len(outer)}\n{outer}\n"
+
+    def handler(request):
+        assert "rpcids=otAQ7b" in str(request.url)
+        return httpx.Response(200, text=body)
+
+    session = Session(
+        "xsrf", "ctx", "sig", bl="boq_bl", locale="en-US", f_sid="123", snlm0e="at-tok"
+    )
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        models = fetch_available_models(client, session)
+    assert models == (("MODE_CATEGORY_PRO", "mid-pro"), ("MODE_CATEGORY_ULTRA", "mid-ultra"))
+
+
+async def test_gemini_direct_passes_effort_from_context_refs(app_instance):
+    router = app_instance.state.router
+    direct = GeminiDirect(router, "unused")
+    seen = []
+
+    def deliver(prompt, thread_key=None, attachments=None, effort="default"):
+        seen.append((prompt, thread_key, attachments, effort))
+        return "Carbon OK"
+
+    direct._deliver = deliver
+    task = await router.repository.create_task(
+        "mausbot", "gemini", "Think hard", "Solve this", reasoning_effort="carbon-high"
+    )
+    assert "effort:carbon-high" in task.context_refs
+    direct.start(task)
+    await direct.jobs[task.id]
+    assert len(seen) == 1
+    assert seen[0][3] == "carbon-high"
+    updated = await router.repository.get_task(task.id)
+    assert updated is not None and updated.status == "completed" and updated.result == "Carbon OK"

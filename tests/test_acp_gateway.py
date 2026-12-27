@@ -741,3 +741,148 @@ async def test_non_admin_cannot_set_thread_key(client: httpx.AsyncClient, app_in
     task_id = resp.json()["task"]["id"]
     task = await app_instance.state.router.repository.get_task(task_id)
     assert task is not None and task.thread_key is None
+
+
+async def test_acp_gemini_thought_level_option_and_persistence(
+    client: httpx.AsyncClient, app_instance, tmp_path: Path
+) -> None:
+    sent: list[dict[str, Any]] = []
+    sessions_file = tmp_path / "acp_sessions.json"
+
+    async def writer(obj: dict[str, Any]) -> None:
+        sent.append(obj)
+
+    # Non-gemini target does NOT expose thought_level
+    gw_dots = ACPGateway(
+        base_url="http://testserver",
+        token="test-secret-token",
+        default_target="dots",
+        timeout_sec=10.0,
+        session_store=ACPSessionStore(sessions_file),
+        write_line=writer,
+    )
+    await gw_dots.handle_message(
+        {"jsonrpc": "2.0", "id": 1, "method": "session/new", "params": {}}, client
+    )
+    dots_opts = sent[-1]["result"]["configOptions"]
+    assert all(opt.get("id") != "thought_level" for opt in dots_opts)
+
+    # Gemini target (even when locked=True) exposes thought_level and allows updating it
+    gw = ACPGateway(
+        base_url="http://testserver",
+        token="test-secret-token",
+        default_target="gemini",
+        only_target=True,
+        timeout_sec=10.0,
+        session_store=ACPSessionStore(sessions_file),
+        write_line=writer,
+    )
+    await gw.handle_message(
+        {"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {}}, client
+    )
+    sid = sent[-1]["result"]["sessionId"]
+    opts = sent[-1]["result"]["configOptions"]
+    thought_opt = next(opt for opt in opts if opt["id"] == "thought_level")
+    assert thought_opt["category"] == "thought_level"
+    assert thought_opt["currentValue"] == "default"
+    assert [o["value"] for o in thought_opt["options"]] == [
+        "default",
+        "neon",
+        "carbon",
+        "carbon-high",
+    ]
+
+    # Reject unknown reasoning effort
+    await gw.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "session/set_config_option",
+            "params": {"sessionId": sid, "configId": "thought_level", "value": "invalid"},
+        },
+        client,
+    )
+    assert sent[-1]["error"]["code"] == -32602
+
+    # Valid update succeeds even with only_target=True
+    await gw.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "session/set_config_option",
+            "params": {"sessionId": sid, "configId": "thought_level", "value": "carbon-high"},
+        },
+        client,
+    )
+    updated_opts = sent[-1]["result"]["configOptions"]
+    thought_opt = next(opt for opt in updated_opts if opt["id"] == "thought_level")
+    assert thought_opt["currentValue"] == "carbon-high"
+    assert gw.store.get(sid).reasoning_effort == "carbon-high"  # type: ignore[union-attr]
+
+    # Persists across gateway reload
+    gw2 = ACPGateway(
+        base_url="http://testserver",
+        token="test-secret-token",
+        default_target="gemini",
+        only_target=True,
+        timeout_sec=10.0,
+        session_store=ACPSessionStore(sessions_file),
+        write_line=writer,
+    )
+    await gw2.handle_message(
+        {"jsonrpc": "2.0", "id": 5, "method": "session/load", "params": {"sessionId": sid}},
+        client,
+    )
+    reloaded_opts = sent[-1]["result"]["configOptions"]
+    thought_opt = next(o for o in reloaded_opts if o["id"] == "thought_level")
+    assert thought_opt["currentValue"] == "carbon-high"
+
+    # Prompt sends reasoning_effort to /api/tasks when non-default
+    router = app_instance.state.router
+    await gw2.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "session/prompt",
+            "params": {"sessionId": sid, "prompt": [{"type": "text", "text": "Use carbon"}]},
+        },
+        client,
+    )
+    for _ in range(20):
+        tasks = await router.repository.list_tasks(agent_id="gemini", status="pending")
+        if tasks:
+            break
+        await asyncio.sleep(0.05)
+    assert len(tasks) == 1
+    assert "effort:carbon-high" in tasks[0].context_refs
+    await router.submit_task(task_id=tasks[0].id, agent_id="gemini", result="Done")
+    await asyncio.gather(*list(gw2._inflight_prompts.values()))
+
+    # Switching back to default omits effort:* from context_refs
+    await gw2.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "session/set_config_option",
+            "params": {"sessionId": sid, "configId": "thought_level", "value": "default"},
+        },
+        client,
+    )
+    await gw2.handle_message(
+        {
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "session/prompt",
+            "params": {"sessionId": sid, "prompt": [{"type": "text", "text": "Normal turn"}]},
+        },
+        client,
+    )
+    for _ in range(20):
+        tasks = await router.repository.list_tasks(agent_id="gemini", status="pending")
+        if tasks:
+            break
+        await asyncio.sleep(0.05)
+    assert len(tasks) == 1
+    assert not any(r.startswith("effort:") for r in tasks[0].context_refs)
+    await router.submit_task(task_id=tasks[0].id, agent_id="gemini", result="Done")
+    await asyncio.gather(*list(gw2._inflight_prompts.values()))

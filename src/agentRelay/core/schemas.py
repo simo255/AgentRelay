@@ -7,6 +7,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
 
+from agentRelay.core.agents import GEMINI_EFFORT_VALUES
 from agentRelay.core.apps import OTHER_APPS
 
 _THREAD_KEY_RE = re.compile(r"^[A-Za-z0-9:._-]{1,128}$")
@@ -52,6 +53,16 @@ class TaskCreate(BaseModel):
     app: str | None = None
     thread_key: str | None = Field(default=None, max_length=128)
     attachment_ids: list[str] = Field(default_factory=list, max_length=8)
+    reasoning_effort: str | None = Field(default=None, max_length=32)
+
+    @field_validator("reasoning_effort")
+    @classmethod
+    def _valid_reasoning_effort(cls, value: str | None) -> str | None:
+        if value is not None and value not in GEMINI_EFFORT_VALUES:
+            raise ValueError(
+                f"Unknown reasoning_effort. Must be one of: {list(GEMINI_EFFORT_VALUES)}"
+            )
+        return value
 
     @field_validator("attachment_ids")
     @classmethod

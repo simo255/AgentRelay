@@ -225,6 +225,7 @@ async def create_task(
             app=payload.app if principal.is_admin else None,
             thread_key=payload.thread_key if principal.is_admin else None,
             attachment_ids=payload.attachment_ids if principal.is_admin else [],
+            reasoning_effort=payload.reasoning_effort if principal.is_admin else None,
             caller_principal=principal,
         )
     except PermissionError as exc:

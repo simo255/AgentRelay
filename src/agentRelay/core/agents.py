@@ -78,6 +78,16 @@ GEMINI_NOT_STOPPED = (
     "Check AgentRelay's discussion in the Gemini phone app."
 )
 
+# Reasoning effort choices exposed via ACP `thought_level` for Gemini.
+GEMINI_EFFORT_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("default", "Default"),
+    ("neon", "4 Neon (Pro)"),
+    ("carbon", "4 Carbon (Ultra)"),
+    ("carbon-high", "4 Carbon · Deep Think"),
+)
+GEMINI_EFFORT_VALUES: tuple[str, ...] = tuple(v for v, _ in GEMINI_EFFORT_OPTIONS)
+GEMINI_EFFORT_LABELS: dict[str, str] = dict(GEMINI_EFFORT_OPTIONS)
+
 # Agents that a chat can talk to. OpenMausBot is where the chats are.
 CHAT_AGENTS = tuple(key for key in AGENTS if key != "mausbot")
 BOT_ID_SETTINGS = {s.id: s.bot_id_setting for s in AGENTS.values() if s.bot_id_setting}
