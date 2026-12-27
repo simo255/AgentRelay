@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from agentRelay.core.agents import GEMINI_EFFORT_VALUES
+from agentRelay.core.agents import GEMINI_DEFAULT_EFFORT, normalize_gemini_effort
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +40,7 @@ class ACPSession:
     group_key: str = ""
     group_name: str = ""
     thread_generation: int = 0
-    reasoning_effort: str = "default"
+    reasoning_effort: str = GEMINI_DEFAULT_EFFORT
 
     def __setattr__(self, name: str, value: Any) -> None:
         object.__setattr__(self, name, value)
@@ -95,8 +95,9 @@ def _parse_session(item: dict[str, Any], now: float) -> ACPSession | None:
     sid = str(item.get("session_id", ""))
     if not sid:
         return None
-    raw_effort = str(item.get("reasoning_effort") or "default").strip().lower()
-    reasoning_effort = raw_effort if raw_effort in GEMINI_EFFORT_VALUES else "default"
+    reasoning_effort = (
+        normalize_gemini_effort(str(item.get("reasoning_effort") or "")) or GEMINI_DEFAULT_EFFORT
+    )
     return ACPSession(
         session_id=sid,
         target_agent=str(item.get("target_agent", "dots")),

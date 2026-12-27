@@ -79,14 +79,34 @@ GEMINI_NOT_STOPPED = (
 )
 
 # Reasoning effort choices exposed via ACP `thought_level` for Gemini.
+# Wire values must match OpenBot's AGENT_REASONING_EFFORTS so the UI displays them.
+GEMINI_DEFAULT_EFFORT = "low"
 GEMINI_EFFORT_OPTIONS: tuple[tuple[str, str], ...] = (
-    ("default", "Default"),
-    ("neon", "4 Neon (Pro)"),
-    ("carbon", "4 Carbon (Ultra)"),
-    ("carbon-high", "4 Carbon · Deep Think"),
+    ("low", "Default"),
+    ("medium", "4 Neon (Pro)"),
+    ("high", "4 Carbon (Ultra)"),
+    ("ultra", "4 Carbon · Deep Think"),
 )
 GEMINI_EFFORT_VALUES: tuple[str, ...] = tuple(v for v, _ in GEMINI_EFFORT_OPTIONS)
 GEMINI_EFFORT_LABELS: dict[str, str] = dict(GEMINI_EFFORT_OPTIONS)
+_GEMINI_EFFORT_ALIASES: dict[str, str] = {
+    "default": "low",
+    "neon": "medium",
+    "carbon": "high",
+    "carbon-high": "ultra",
+    "max": "ultra",
+    "xhigh": "ultra",
+}
+
+
+def normalize_gemini_effort(raw: str | None) -> str | None:
+    """Return a canonical Gemini reasoning effort wire value, or None if invalid."""
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip().lower()
+    if cleaned in GEMINI_EFFORT_VALUES:
+        return cleaned
+    return _GEMINI_EFFORT_ALIASES.get(cleaned)
 
 # Agents that a chat can talk to. OpenMausBot is where the chats are.
 CHAT_AGENTS = tuple(key for key in AGENTS if key != "mausbot")

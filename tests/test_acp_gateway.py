@@ -784,12 +784,12 @@ async def test_acp_gemini_thought_level_option_and_persistence(
     opts = sent[-1]["result"]["configOptions"]
     thought_opt = next(opt for opt in opts if opt["id"] == "thought_level")
     assert thought_opt["category"] == "thought_level"
-    assert thought_opt["currentValue"] == "default"
+    assert thought_opt["currentValue"] == "low"
     assert [o["value"] for o in thought_opt["options"]] == [
-        "default",
-        "neon",
-        "carbon",
-        "carbon-high",
+        "low",
+        "medium",
+        "high",
+        "ultra",
     ]
 
     # Reject unknown reasoning effort
@@ -804,7 +804,7 @@ async def test_acp_gemini_thought_level_option_and_persistence(
     )
     assert sent[-1]["error"]["code"] == -32602
 
-    # Valid update succeeds even with only_target=True
+    # Valid update succeeds even with only_target=True (aliases also normalize)
     await gw.handle_message(
         {
             "jsonrpc": "2.0",
@@ -816,8 +816,8 @@ async def test_acp_gemini_thought_level_option_and_persistence(
     )
     updated_opts = sent[-1]["result"]["configOptions"]
     thought_opt = next(opt for opt in updated_opts if opt["id"] == "thought_level")
-    assert thought_opt["currentValue"] == "carbon-high"
-    assert gw.store.get(sid).reasoning_effort == "carbon-high"  # type: ignore[union-attr]
+    assert thought_opt["currentValue"] == "ultra"
+    assert gw.store.get(sid).reasoning_effort == "ultra"  # type: ignore[union-attr]
 
     # Persists across gateway reload
     gw2 = ACPGateway(
@@ -835,7 +835,7 @@ async def test_acp_gemini_thought_level_option_and_persistence(
     )
     reloaded_opts = sent[-1]["result"]["configOptions"]
     thought_opt = next(o for o in reloaded_opts if o["id"] == "thought_level")
-    assert thought_opt["currentValue"] == "carbon-high"
+    assert thought_opt["currentValue"] == "ultra"
 
     # Prompt sends reasoning_effort to /api/tasks when non-default
     router = app_instance.state.router
@@ -854,17 +854,17 @@ async def test_acp_gemini_thought_level_option_and_persistence(
             break
         await asyncio.sleep(0.05)
     assert len(tasks) == 1
-    assert "effort:carbon-high" in tasks[0].context_refs
+    assert "effort:ultra" in tasks[0].context_refs
     await router.submit_task(task_id=tasks[0].id, agent_id="gemini", result="Done")
     await asyncio.gather(*list(gw2._inflight_prompts.values()))
 
-    # Switching back to default omits effort:* from context_refs
+    # Switching back to low (Default) omits effort:* from context_refs
     await gw2.handle_message(
         {
             "jsonrpc": "2.0",
             "id": 7,
             "method": "session/set_config_option",
-            "params": {"sessionId": sid, "configId": "thought_level", "value": "default"},
+            "params": {"sessionId": sid, "configId": "thought_level", "value": "low"},
         },
         client,
     )

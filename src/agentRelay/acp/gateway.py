@@ -25,10 +25,12 @@ from agentRelay.core.agents import (
     AGENTS,
     BOT_ID_SETTINGS,
     CHAT_AGENTS,
+    GEMINI_DEFAULT_EFFORT,
     GEMINI_EFFORT_LABELS,
     GEMINI_EFFORT_OPTIONS,
     GEMINI_EFFORT_VALUES,
     GEMINI_NOT_STOPPED,
+    normalize_gemini_effort,
 )
 from agentRelay.core.apps import app_from_client
 
@@ -74,7 +76,7 @@ def _available_commands(target_agent: str) -> list[dict[str, Any]]:
 def _config_options(
     current_target: str,
     locked: bool = False,
-    reasoning_effort: str = "default",
+    reasoning_effort: str = GEMINI_DEFAULT_EFFORT,
 ) -> list[dict[str, Any]]:
     options: list[dict[str, Any]] = [
         {
@@ -91,7 +93,9 @@ def _config_options(
     ]
     if current_target == "gemini":
         current_effort = (
-            reasoning_effort if reasoning_effort in GEMINI_EFFORT_VALUES else "default"
+            reasoning_effort
+            if reasoning_effort in GEMINI_EFFORT_VALUES
+            else GEMINI_DEFAULT_EFFORT
         )
         options.append(
             {
@@ -255,7 +259,7 @@ class ACPGateway:
             lines.append(f"- ⚠️ {data['issue_title']}")
         if session.target_agent == "gemini" and session.thread_generation > 0:
             lines.append(f"- Conversation: #{session.thread_generation + 1} (reset via /new)")
-        if session.target_agent == "gemini" and session.reasoning_effort != "default":
+        if session.target_agent == "gemini" and session.reasoning_effort != GEMINI_DEFAULT_EFFORT:
             label = GEMINI_EFFORT_LABELS.get(
                 session.reasoning_effort, session.reasoning_effort
             )
@@ -343,7 +347,7 @@ class ACPGateway:
         if (
             session.target_agent == "gemini"
             and session.reasoning_effort in GEMINI_EFFORT_VALUES
-            and session.reasoning_effort != "default"
+            and session.reasoning_effort != GEMINI_DEFAULT_EFFORT
         ):
             payload["reasoning_effort"] = session.reasoning_effort
         if self.app:
@@ -784,10 +788,11 @@ class ACPGateway:
                 "thought_level",
                 "reasoning_effort",
             }:
-                candidate = str(params.get("value") or "").strip().lower()
-                if candidate not in GEMINI_EFFORT_VALUES:
+                raw_effort = str(params.get("value") or "").strip().lower()
+                candidate = normalize_gemini_effort(raw_effort)
+                if candidate is None:
                     await self._reply_error(
-                        req_id, -32602, f"Unsupported reasoning effort: {candidate}"
+                        req_id, -32602, f"Unsupported reasoning effort: {raw_effort}"
                     )
                     return
                 session.reasoning_effort = candidate

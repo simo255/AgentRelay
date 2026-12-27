@@ -11,7 +11,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from agentRelay.core.agents import AGENTS
+from agentRelay.core.agents import AGENTS, GEMINI_DEFAULT_EFFORT
 from agentRelay.core.schemas import AgentRead, EventLogRead, TaskRead, TaskSummary
 from agentRelay.db.models import Agent, Delivery, EventLog, Task, utc_now
 
@@ -100,7 +100,7 @@ class AgentRelayRepository:
                 (["muse_ws"] if muse_direct else [])
                 + (
                     [f"effort:{reasoning_effort}"]
-                    if reasoning_effort and reasoning_effort != "default"
+                    if reasoning_effort and reasoning_effort != GEMINI_DEFAULT_EFFORT
                     else []
                 )
                 + [f"file:{fid}" for fid in attachment_ids]

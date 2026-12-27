@@ -14,6 +14,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
+from agentRelay.core.agents import GEMINI_DEFAULT_EFFORT, normalize_gemini_effort
+
 ORIGIN = "https://gemini.google.com"
 AGENT = f"{ORIGIN}/agent"
 ENDPOINT = f"{ORIGIN}/_/BardChatUi/graphql/schemas/GEMINI_WEB_GRAPHQL/executeSubscription"
@@ -53,10 +55,10 @@ class EffortSpec:
 # Note: Google silently downgrades THINKING_LEVEL_DEEP_THINK (3) to STANDARD (1),
 # so THINKING_LEVEL_EXTENDED (2) is the highest effective thinking level.
 GEMINI_EFFORT_SPECS: dict[str, EffortSpec] = {
-    "default": EffortSpec("", 1, "", 0, TURN_SEC),
-    "neon": EffortSpec("MODE_CATEGORY_PRO", 3, "THINKING_LEVEL_EXTENDED", 2, 300),
-    "carbon": EffortSpec("MODE_CATEGORY_ULTRA", 8, "THINKING_LEVEL_MEDIUM", 4, 420),
-    "carbon-high": EffortSpec("MODE_CATEGORY_ULTRA", 8, "THINKING_LEVEL_EXTENDED", 2, 600),
+    "low": EffortSpec("", 1, "", 0, TURN_SEC),
+    "medium": EffortSpec("MODE_CATEGORY_PRO", 3, "THINKING_LEVEL_EXTENDED", 2, 300),
+    "high": EffortSpec("MODE_CATEGORY_ULTRA", 8, "THINKING_LEVEL_MEDIUM", 4, 420),
+    "ultra": EffortSpec("MODE_CATEGORY_ULTRA", 8, "THINKING_LEVEL_EXTENDED", 2, 600),
 }
 
 
@@ -232,7 +234,7 @@ def payload(
     session: Session,
     attachments: list[dict[str, Any]] | None = None,
     *,
-    effort: str = "default",
+    effort: str = GEMINI_DEFAULT_EFFORT,
 ) -> dict[str, Any]:
     """Build the GraphQL subscription request body for one Agent turn.
 
@@ -261,8 +263,9 @@ def payload(
         "clientTurnId": turn,
         "identifiers": identifiers,
     }
-    if effort and effort != "default":
-        spec = GEMINI_EFFORT_SPECS.get(effort, GEMINI_EFFORT_SPECS["default"])
+    norm_effort = normalize_gemini_effort(effort) or GEMINI_DEFAULT_EFFORT
+    if norm_effort != GEMINI_DEFAULT_EFFORT:
+        spec = GEMINI_EFFORT_SPECS[norm_effort]
         if spec.mode_category_enum:
             request_body["requestedModeCategory"] = spec.mode_category_enum
             if mid := mode_id_for(session, spec.mode_category_enum):
@@ -447,7 +450,7 @@ def send(
     *,
     page_checked: bool = False,
     attachments: list[tuple[str, str, bytes]] | None = None,
-    effort: str = "default",
+    effort: str = GEMINI_DEFAULT_EFFORT,
 ) -> Candidate:
     """Send one prompt to Gemini Agent and return the completed Candidate reply."""
     if not prompt.strip():
@@ -472,7 +475,8 @@ def send(
         ]
 
     turn = str(uuid.uuid4())
-    spec = GEMINI_EFFORT_SPECS.get(effort or "default", GEMINI_EFFORT_SPECS["default"])
+    norm_effort = normalize_gemini_effort(effort) or GEMINI_DEFAULT_EFFORT
+    spec = GEMINI_EFFORT_SPECS[norm_effort]
     headers = {
         "Origin": ORIGIN,
         "Referer": AGENT,
@@ -480,13 +484,13 @@ def send(
         "X-Framework-XSRF-Token": session.xsrf,
         "x-goog-ext-525001261-bin": session.client_context,
     }
-    if effort and effort != "default" and session.bl:
+    if norm_effort != GEMINI_DEFAULT_EFFORT and session.bl:
         headers.update(_build_ext_headers(session, turn, spec))
     with client.stream(
         "POST",
         ENDPOINT,
         headers=headers,
-        json=payload(prompt, turn, session, attachments=query_attachments, effort=effort),
+        json=payload(prompt, turn, session, attachments=query_attachments, effort=norm_effort),
         follow_redirects=False,
         timeout=max(90, spec.turn_sec),
     ) as response:

@@ -19,7 +19,7 @@ from agentRelay.bridges.gemini_session import (
 )
 from agentRelay.bridges.gemini_transport import Rejected, SignedOut, send
 from agentRelay.bridges.inbox_bridge import InboxBridge
-from agentRelay.core.agents import GEMINI_EFFORT_VALUES
+from agentRelay.core.agents import GEMINI_DEFAULT_EFFORT, normalize_gemini_effort
 from agentRelay.core.clean import is_background, is_teammate
 from agentRelay.core.schemas import DispatchResult, TaskRead
 
@@ -145,17 +145,17 @@ class GeminiDirect:
     def _reasoning_effort(self, task) -> str:
         for ref in getattr(task, "context_refs", None) or []:
             if isinstance(ref, str) and ref.startswith("effort:"):
-                val = ref.removeprefix("effort:").strip().lower()
-                if val in GEMINI_EFFORT_VALUES:
-                    return val
-        return "default"
+                normalized = normalize_gemini_effort(ref.removeprefix("effort:"))
+                if normalized is not None:
+                    return normalized
+        return GEMINI_DEFAULT_EFFORT
 
     def _deliver_once(
         self,
         prompt,
         thread_key: str | None = None,
         attachments: list[tuple[str, str, bytes]] | None = None,
-        effort: str = "default",
+        effort: str = GEMINI_DEFAULT_EFFORT,
     ):
         ctx = (
             open_session(self.session_path, thread_key=thread_key)
@@ -165,7 +165,7 @@ class GeminiDirect:
         with ctx as (client, session):
             if (
                 effort
-                and effort != "default"
+                and effort != GEMINI_DEFAULT_EFFORT
                 and not getattr(session, "available_models", ())
                 and getattr(session, "bl", "")
             ):
@@ -177,7 +177,7 @@ class GeminiDirect:
             send_kwargs: dict[str, object] = {"page_checked": True}
             if attachments:
                 send_kwargs["attachments"] = attachments
-            if effort and effort != "default":
+            if effort and effort != GEMINI_DEFAULT_EFFORT:
                 send_kwargs["effort"] = effort
             reply = send(client, session, prompt, **send_kwargs)
             if reply.request and reply.response:
@@ -205,7 +205,7 @@ class GeminiDirect:
         prompt,
         thread_key: str | None = None,
         attachments: list[tuple[str, str, bytes]] | None = None,
-        effort: str = "default",
+        effort: str = GEMINI_DEFAULT_EFFORT,
     ):
         try:
             return self._deliver_once(
@@ -229,14 +229,14 @@ class GeminiDirect:
         prompt: str,
         thread_key: str | None = None,
         attachments: list[tuple[str, str, bytes]] | None = None,
-        effort: str = "default",
+        effort: str = GEMINI_DEFAULT_EFFORT,
     ):
         params = list(inspect.signature(self._deliver).parameters.values())
         has_var = any(
             p.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
             for p in params
         )
-        if effort and effort != "default" and (has_var or len(params) >= 4):
+        if effort and effort != GEMINI_DEFAULT_EFFORT and (has_var or len(params) >= 4):
             return self._deliver(prompt, thread_key, attachments, effort)
         if attachments and (has_var or len(params) >= 3):
             return self._deliver(prompt, thread_key, attachments)

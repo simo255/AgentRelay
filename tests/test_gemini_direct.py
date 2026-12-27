@@ -229,7 +229,7 @@ def test_default_effort_keeps_payload_and_headers_unchanged():
         bl="boq_bl",
         available_models=(("MODE_CATEGORY_ULTRA", "hex-ultra"),),
     )
-    body = payload("hi", "turn-1", session, effort="default")
+    body = payload("hi", "turn-1", session, effort="low")
     req = body["variables"]["input"]["request"]
     assert "requestedModeCategory" not in req
     assert "requestedModeId" not in req
@@ -248,7 +248,7 @@ def test_default_effort_keeps_payload_and_headers_unchanged():
         )
 
     with httpx.Client(transport=httpx.MockTransport(reply)) as client:
-        send(client, session, "hi", page_checked=True, effort="default")
+        send(client, session, "hi", page_checked=True, effort="low")
     assert seen_headers["x-goog-ext-525001261-bin"] == "ctx"
     assert "x-goog-ext-525005358-bin" not in seen_headers
 
@@ -256,6 +256,9 @@ def test_default_effort_keeps_payload_and_headers_unchanged():
 @pytest.mark.parametrize(
     "effort, expected_cat, expected_cat_num, expected_think, expected_think_num, expected_mid",
     [
+        ("medium", "MODE_CATEGORY_PRO", 3, "THINKING_LEVEL_EXTENDED", 2, "hex-pro"),
+        ("high", "MODE_CATEGORY_ULTRA", 8, "THINKING_LEVEL_MEDIUM", 4, "hex-ultra"),
+        ("ultra", "MODE_CATEGORY_ULTRA", 8, "THINKING_LEVEL_EXTENDED", 2, "hex-ultra"),
         ("neon", "MODE_CATEGORY_PRO", 3, "THINKING_LEVEL_EXTENDED", 2, "hex-pro"),
         ("carbon", "MODE_CATEGORY_ULTRA", 8, "THINKING_LEVEL_MEDIUM", 4, "hex-ultra"),
         ("carbon-high", "MODE_CATEGORY_ULTRA", 8, "THINKING_LEVEL_EXTENDED", 2, "hex-ultra"),
@@ -341,18 +344,18 @@ async def test_gemini_direct_passes_effort_from_context_refs(app_instance):
     direct = GeminiDirect(router, "unused")
     seen = []
 
-    def deliver(prompt, thread_key=None, attachments=None, effort="default"):
+    def deliver(prompt, thread_key=None, attachments=None, effort="low"):
         seen.append((prompt, thread_key, attachments, effort))
         return "Carbon OK"
 
     direct._deliver = deliver
     task = await router.repository.create_task(
-        "mausbot", "gemini", "Think hard", "Solve this", reasoning_effort="carbon-high"
+        "mausbot", "gemini", "Think hard", "Solve this", reasoning_effort="ultra"
     )
-    assert "effort:carbon-high" in task.context_refs
+    assert "effort:ultra" in task.context_refs
     direct.start(task)
     await direct.jobs[task.id]
     assert len(seen) == 1
-    assert seen[0][3] == "carbon-high"
+    assert seen[0][3] == "ultra"
     updated = await router.repository.get_task(task.id)
     assert updated is not None and updated.status == "completed" and updated.result == "Carbon OK"
