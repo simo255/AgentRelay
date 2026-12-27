@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "agentRelay"
-version = "0.2.0b0"
+version = "0.2.0b1"
 description = "Self-hosted gateway that lets OpenMausBot, OpenAI Dots, Meta Muse and other MCP agents exchange messages."
 readme = "README.md"
 license = "MIT"
