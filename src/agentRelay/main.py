@@ -28,6 +28,7 @@ from agentRelay.auth import (
 )
 from agentRelay.bridges.dots_bridge import DotsBridge
 from agentRelay.bridges.gemini_bridge import GeminiBridge
+from agentRelay.bridges.grok_bridge import GrokBridge
 from agentRelay.bridges.inbox_bridge import InboxBridge
 from agentRelay.bridges.mausbot_bridge import MausBotBridge
 from agentRelay.bridges.muse_bridge import MuseBridge
@@ -118,7 +119,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             cfg.gemini_profile_path,
             cfg.gemini_chrome_user,
         ),
-        "grok": InboxBridge("grok"),
+        "grok": GrokBridge(
+            cfg.grok_webhook_url,
+            cfg.grok_webhook_secret,
+            timeout_sec=cfg.mausbot_timeout_sec,
+        ),
         "muse": MuseBridge(cfg.muse_session_path, cfg.muse_browser_venv),
         "mausbot": (
             mausbot_bridge
@@ -171,6 +176,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 await agent_router.close()
                 await bridges["muse"].close()
                 await bridges["gemini"].close()
+                await bridges["grok"].close()
                 await mausbot_bridge.close()
                 await openbot_channel.close()
                 await mcp_event_manager.close()

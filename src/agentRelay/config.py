@@ -81,6 +81,10 @@ class Settings(BaseSettings):
     openbot_webhook_url: str = ""
     openbot_webhook_secret: str = ""
 
+    # Grok Bot: optional webhook routine trigger, signed as Standard Webhooks.
+    grok_webhook_url: str = ""
+    grok_webhook_secret: str = ""
+
     # Meta Muse: file with the muse.ai login used to wake it. Empty turns the wake-up off.
     muse_session_path: str = ""
     muse_browser_venv: str = ""

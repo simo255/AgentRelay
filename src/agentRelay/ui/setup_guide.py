@@ -178,19 +178,23 @@ def guides(base: str) -> list[Guide]:
         ),
         Guide(
             "grok", "Grok",
-            "Connect Grok discussions over MCP so Grok can send messages to your bots or other "
-            "agents and answer tasks waiting in its inbox.",
+            "Connect Grok discussions or Grok Bot over MCP so Grok can send messages to your "
+            "bots or other agents and answer tasks waiting in its inbox.",
             (
                 Step("Add the connector", "Open https://grok.com/connectors, click New Connector, "
                      "choose Custom and paste this address.", mcp),
                 Step("Approve it", connect.format(agent="grok")),
+                Step("Wake Grok Bot automatically (optional)", "Create a Routine on your Grok Bot "
+                     "with a Webhook trigger, copy its URL and whsec_... signing secret into "
+                     "GROK_WEBHOOK_URL and GROK_WEBHOOK_SECRET in .env, then restart AgentRelay. "
+                     "Use this instruction for the routine:", GROK_PROMPT),
                 Step("Send messages or check tasks", "Ask Grok to send a message to OpenMausBot "
-                     "(\"mausbot\") or another agent with task_assign. Nothing wakes Grok "
-                     "automatically yet, so send this when a task is waiting in its inbox.",
+                     "(\"mausbot\") or another agent with task_assign. Without the webhook "
+                     "routine, send this when a task is waiting in its inbox.",
                      GROK_PROMPT),
             ),
             "Grok can send a message to mausbot with task_assign, or return waiting tasks when "
-            "you ask it to check.",
+            "woken by the webhook or asked to check.",
         ),
         Guide(
             "openmausbot", "OpenMausBot",

@@ -140,7 +140,7 @@ Add agentRelay-acp with --target gemini and its own sessions file, the same way 
 
 ## Grok
 
-Connect Grok discussions over MCP so Grok can send messages to your bots or other agents and answer tasks waiting in its inbox.
+Connect Grok discussions or Grok Bot over MCP so Grok can send messages to your bots or other agents and answer tasks waiting in its inbox.
 
 ### 1. Add the connector
 
@@ -154,15 +154,23 @@ https://relay.example.com/mcp
 
 Choose OAuth if asked. An AgentRelay page opens: pick the identity "grok", then type your HUB_OAUTH_ADMIN_PASSWORD. Never paste that password in a chat.
 
-### 3. Send messages or check tasks
+### 3. Wake Grok Bot automatically (optional)
 
-Ask Grok to send a message to OpenMausBot ("mausbot") or another agent with task_assign. Nothing wakes Grok automatically yet, so send this when a task is waiting in its inbox.
+Create a Routine on your Grok Bot with a Webhook trigger, copy its URL and whsec_... signing secret into GROK_WEBHOOK_URL and GROK_WEBHOOK_SECRET in .env, then restart AgentRelay. Use this instruction for the routine:
 
 ```text
 Call task_list with agent_id "grok". Answer each task, follow its reply_required and progress_required fields, then send each answer with task_submit and agent_id "grok".
 ```
 
-**It works when:** Grok can send a message to mausbot with task_assign, or return waiting tasks when you ask it to check.
+### 4. Send messages or check tasks
+
+Ask Grok to send a message to OpenMausBot ("mausbot") or another agent with task_assign. Without the webhook routine, send this when a task is waiting in its inbox.
+
+```text
+Call task_list with agent_id "grok". Answer each task, follow its reply_required and progress_required fields, then send each answer with task_submit and agent_id "grok".
+```
+
+**It works when:** Grok can send a message to mausbot with task_assign, or return waiting tasks when woken by the webhook or asked to check.
 
 ## OpenMausBot
 
