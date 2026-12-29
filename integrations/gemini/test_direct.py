@@ -3,7 +3,6 @@ import json
 
 import httpx
 import pytest
-
 from direct import AGENT, ENDPOINT, Rejected, Session, parse, probe, send
 
 

@@ -1,5 +1,14 @@
 """Compatibility wrapper around the relay Gemini Agent transport."""
 
+import argparse
+import importlib
+import json
+import secrets
+import sys
+from pathlib import Path
+
+import httpx
+
 from agentRelay.bridges.gemini_transport import (  # noqa: F401
     AGENT,
     ENDPOINT,
@@ -13,15 +22,6 @@ from agentRelay.bridges.gemini_transport import (  # noqa: F401
     preflight,
     send,
 )
-
-import argparse
-import importlib
-import json
-import secrets
-import sys
-from pathlib import Path
-
-import httpx
 
 
 def probe(client, session):

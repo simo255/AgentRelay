@@ -40,7 +40,8 @@ async def run(root):
     path = "/" + secrets.token_urlsafe(24)
     tag = "AR-" + secrets.token_hex(6)
     question = (
-        "One-time read-only test. Open https://example.com/ and https://www.iana.org/help/example-domains "
+        "One-time read-only test. Open https://example.com/ and "
+        "https://www.iana.org/help/example-domains "
         "using public web access. Report each page's main heading in order. No private apps, "
         "account changes, schedules or messages. Reply on one line with the code " + tag +
         " followed by a space, the first heading, a vertical bar, and the second heading."
@@ -62,8 +63,15 @@ async def run(root):
         claimed = True
         connected.set()
         task = await asyncio.wait_for(bridge.pending.get(), 60)
-        return web.Response(content_type="text/html", headers={"Cache-Control": "no-store",
-            "Referrer-Policy": "no-referrer", "Content-Security-Policy": "default-src 'none'; form-action 'self'; frame-ancestors 'none'"},
+        return web.Response(
+            content_type="text/html",
+            headers={
+                "Cache-Control": "no-store",
+                "Referrer-Policy": "no-referrer",
+                "Content-Security-Policy": (
+                    "default-src 'none'; form-action 'self'; frame-ancestors 'none'"
+                ),
+            },
             text=f'<main><h1>AgentRelay probe</h1><p>{html.escape(task.instructions)}</p>'
                  '<form method="post"><label>Agent reply<input name="reply"></label>'
                  '<button>Return result</button></form></main>')

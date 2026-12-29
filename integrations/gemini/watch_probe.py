@@ -1,8 +1,7 @@
 """Run on a relay host for one bounded remote-computer transport experiment."""
 import secrets
 import time
-from datetime import datetime, timezone
-from pathlib import Path
+from datetime import UTC, datetime
 
 import httpx
 
@@ -11,7 +10,7 @@ from agentRelay.files import FileStore
 
 
 def report(*args):
-    print(datetime.now(timezone.utc).isoformat(), *args, flush=True)
+    print(datetime.now(UTC).isoformat(), *args, flush=True)
 
 
 def run(base):

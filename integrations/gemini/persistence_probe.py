@@ -2,14 +2,14 @@
 import os
 import secrets
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from agentRelay.config import Settings
 from agentRelay.files import FileStore
 
 
 def log(*fields):
-    print(datetime.now(timezone.utc).isoformat(), *fields, flush=True)
+    print(datetime.now(UTC).isoformat(), *fields, flush=True)
 
 
 def run(base):
@@ -59,9 +59,23 @@ def run(base):
             if minute < 12:
                 put("signal.txt", "WAIT")
         tag = secrets.token_hex(5)
-        clues = [("A boat folded from a sheet of paper. Which word is the material? PAPER or BOAT", "paper", "boat"),
-                 ("A blue cup under a green chair. Which colour describes the cup? BLUE or GREEN", "blue", "green"),
-                 ("A bell rings before a whistle. Which sound came last? BELL or WHISTLE", "whistle", "bell")]
+        clues = [
+            (
+                "A boat folded from a sheet of paper. Which word is the material? PAPER or BOAT",
+                "paper",
+                "boat",
+            ),
+            (
+                "A blue cup under a green chair. Which colour describes the cup? BLUE or GREEN",
+                "blue",
+                "green",
+            ),
+            (
+                "A bell rings before a whistle. Which sound came last? BELL or WHISTLE",
+                "whistle",
+                "bell",
+            ),
+        ]
         clue, correct, wrong = secrets.choice(clues)
         receipt = put(tag + ".txt", "OK")
         yes = put(tag + "-" + correct + ".txt", "Recorded")
@@ -70,7 +84,11 @@ def run(base):
         put("signal.txt", "ASK " + tag)
         sent = time.monotonic()
         log("ASK", tag, clue)
-        for label, path, timeout in [("listener", receipt, 75), ("question", question, 125), ("answer", yes, 120)]:
+        for label, path, timeout in [
+            ("listener", receipt, 75),
+            ("question", question, 125),
+            ("answer", yes, 120),
+        ]:
             ok = wait_read(path, timeout)
             log(label, ok, "seconds from ASK", round(time.monotonic() - sent, 2))
             if not ok:
