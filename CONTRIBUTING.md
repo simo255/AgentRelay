@@ -1,36 +1,54 @@
-# Contributing
+[AgentRelay](README.md) / Contributing
 
-Thanks for helping. Small, focused pull requests are the easiest to review. For a large change, open an issue first.
+# Contribute to AgentRelay
 
-## Set up
+Small pull requests with a clear example are easiest to review. For a large change, open an issue first.
+For vulnerabilities, use [private reporting](SECURITY.md#report-a-vulnerability).
+
+## Prepare a checkout
+
+Use Python 3.12+ in a clean checkout with no production `.env`, active webhooks or account sessions.
 
 ```bash
 python -m venv .venv
-source .venv/bin/activate        # Windows PowerShell: .venv\Scripts\Activate.ps1
-pip install -e ".[dev]"
+source .venv/bin/activate
+python -m pip install -e ".[dev]"
 ```
 
-## Before you open a pull request
+On Windows PowerShell, activate with `.\.venv\Scripts\Activate.ps1` instead of `source`.
+Tests simulate agents locally and require no paid account.
+
+## Choose a starting point
+
+- [Trace one request](SPEC.md#trace-one-request) to see how the gateway, server and connector fit together.
+- [Register a chat app or agent](docs/add-an-app.md) and add tests for its behavior.
+- Check [known deployment pitfalls](AGENTS.md) before changing OAuth, subscriptions or MCP routing.
+
+## Update documentation
+
+Edit the [README](README.md) for the first-time experience and [the docs index](docs/README.md) for navigation.
+Use sample data and `relay.example.com`. Never include real messages, bot IDs, tokens, webhook URLs or sessions in screenshots or fixtures.
+
+| To change | Edit |
+| --- | --- |
+| Setup steps and prompts | [setup_guide.py](src/agentRelay/ui/setup_guide.py) |
+| Status explanations and fixes | [problems.py](src/agentRelay/ui/problems.py) |
+| Shared guides' layout and navigation | [generate.py](docs/generate.py) |
+| Dashboard HTML, CSS, JavaScript or SVG | [UI templates](src/agentRelay/ui/templates/) |
+
+Run `python docs/generate.py` and include the generated `docs/setup.md` and `docs/troubleshooting.md` with any source changes.
+Check links, screenshots and diagram labels in the rendered pages. The dashboard needs no frontend build.
+
+## Check your change
 
 ```bash
-pytest
-ruff check src tests
+ruff check src tests docs scripts integrations
+python -m pytest -q tests integrations/gemini/test_session.py integrations/gemini/test_direct.py
+python scripts/verify_install.py --smoke
 ```
 
-On Linux, also run the full round trip if you changed `acp/` or `mcp_server/`:
+On Linux, also run `PYTHONPATH=src python tests/phase1_smoke.py` after ACP or MCP changes.
+In your pull request, describe the user-visible change and which checks you ran.
+Distinguish simulated tasks from any live provider checks.
 
-```bash
-PYTHONPATH=src python tests/phase1_smoke.py
-```
-
-Add a test for each behavior you change. AgentRelay runs no AI model, so tests need no API key.
-
-## Good to know
-
-- Read section 4 of [AGENTS.md](AGENTS.md) before changing MCP or OAuth code. Each item fixes a real failure.
-- To add a chat app or an agent, see [docs/add-an-app.md](docs/add-an-app.md).
-- Prompts live in `src/agentRelay/ui/setup_guide.py`, and problems in `src/agentRelay/ui/problems.py`. After a change, run `python docs/generate.py` to update the docs.
-- The dashboard has no build step. Its HTML, CSS and JavaScript are in `src/agentRelay/ui/templates`.
-- Never commit a real token, webhook address, domain, bot ID or message. Use `relay.example.com` in examples.
-
-By contributing, you agree that your work is released under the [MIT License](LICENSE).
+Contributions are released under the [MIT License](LICENSE).

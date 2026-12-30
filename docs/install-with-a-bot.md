@@ -1,54 +1,50 @@
-# Let a bot install AgentRelay
+[Documentation](README.md) / [Getting started](getting-started.md) / Assisted installation
 
-A bot that can run commands can do most of the installation for you, from OpenBot, OpenMausBot or any coding app. You keep the passwords, sign-ins and approvals.
+# Let a coding agent install AgentRelay
 
-Use a bot that already works without AgentRelay, such as a local coding agent. Dots, Muse and Gemini cannot do it: they only reach your chat once AgentRelay runs.
+Use a coding agent that can already run commands on your machine or server.
+You'll approve infrastructure changes and connect your own accounts.
 
-## Who does what
+## Before you start
 
-| The bot | You |
-| :--- | :--- |
-| Installs the server, HTTPS and the service | Provide an Ubuntu server and an address |
-| Installs the gateway on the computer that runs OpenBot | Open ports 80 and 443 at your server provider |
-| Checks that everything answers | Read the passwords on the server and type them yourself |
-| Tells you the next step | Add and approve the connector in each cloud agent |
-| | Add the provider, its token and the bot in OpenBot or OpenMausBot |
+- Have an Ubuntu server with Python 3.12+ and an existing way for the agent to run commands there.
+  If using SSH, keep the key on your computer.
+- Point a hostname at the server. Open TCP ports 80 and 443 for Caddy.
+  If you have a reverse proxy already, tell the agent to preserve it.
+- Decide where OpenBot or OpenMausBot runs. The gateway belongs on **that computer**.
+  For OpenMausBot delegation, put it on the same Linux server as the relay.
 
-## 1. Prepare
+## Copy this prompt
 
-- **A server.** Ubuntu with Python 3.12 or newer. The bot must run on it, or reach it with an SSH key that already works. Never paste a password or a private key in the chat.
-- **An address.** A domain or a free DuckDNS name that points to the server. An `sslip.io` address also works for Dots, but Muse refuses it.
-- **Approvals on.** The bot changes a server with administrator rights, so keep its command approvals on and read what it asks.
-
-## 2. Send this to the bot
-
-Replace the two values at the top first.
+Replace the three bracketed values. Leave passwords, account cookies and keys out of the chat.
 
 ```text
-Install AgentRelay for me.
-Server: <user@server, or "this computer">
-Address: <relay.example.com>
+Install AgentRelay using the native Ubuntu instructions.
+Server = <user@server or this computer>
+Public hostname = <relay.example.com>
+Chat app and machine = <OpenBot on this computer or OpenMausBot on the server>
 
-Clone https://github.com/simo255/AgentRelay and follow AGENTS.md, sections 1 to 3, for an Ubuntu server.
+Use https://github.com/simo255/AgentRelay and docs/linux.md.
+Inspect the server first. Tell me about any existing relay, proxy, firewall
+or port conflicts before making changes. Preserve existing data and services.
+Use the existing SSH setup. Never display tokens, passwords or .env contents.
 
-Rules:
-- Start with the checks of section 1 and show me your plan before you change anything.
-- If AgentRelay, another website or another service is already there, stop and ask me. Never replace an existing .env, web server configuration or database.
-- Never show a password, token or the content of .env in this chat. Tell me which file to open instead.
-- Leave MAUSBOT_WEBHOOK_URL empty. Leave the optional Muse and Gemini sessions off.
-- If ports 80 or 443 are closed at my provider, tell me what to open and wait.
+Set up HTTPS, the service and storage. Keep optional sessions and webhooks
+disabled. Run the public health check and the server verifier. Keep the token
+on the server. Install the matching ACP gateway on the chat computer if you
+have access to it. Use docs/setup.md for that app.
 
-Then install the gateway on the computer that runs OpenBot: follow step 1 of the OpenBot section in docs/setup.md. Skip this if I use OpenMausBot on the same server.
-
-Finish with the checks of section 3. Run them on the server so that the token stays there. Tell me what passed, what failed, the full path of agentRelay-acp, and what I must do next.
+Finish with the dashboard URL, the private file where I can find credentials,
+the full gateway executable path, the checks that passed and what remains
+for me to connect. Leave account sign-ins and approvals to me.
 ```
 
-## 3. Finish yourself
+## Finish the connection
 
-1. On the server, open `/opt/agentRelay/.env`. `UI_USERNAME` and `UI_PASSWORD` open the dashboard, at `/ui` on your address. `HUB_OAUTH_ADMIN_PASSWORD` approves each connector.
-2. Open the **Setup** page of the dashboard. It shows the steps for [each cloud agent](setup.md) with your own address. Paste the Dots and Muse prompts yourself: Dots does not trust permissions that arrive inside a task.
-3. Add the provider and the bot in [OpenBot](setup.md#openbot) or [OpenMausBot](setup.md#openmausbot). Type the token in the settings of the app, never in a chat.
+1. Open `/opt/agentRelay/.env` privately on the server. Sign in at `/ui` with `UI_USERNAME` and `UI_PASSWORD`.
+2. [Connect one agent](setup.md) using the **Setup** page. Enter `HUB_OAUTH_ADMIN_PASSWORD` only on the approval page.
+3. [Add the provider and send a test message](getting-started.md#connect-both-ends).
+   Keep `HUB_API_TOKEN` in the trusted gateway environment.
 
-**It works when:** You send “Reply with OK” to the new bot and its reply arrives in your chat.
-
-If not, the dashboard says what happened. See also [troubleshooting](troubleshooting.md).
+You're done when **OK** appears in the bot's chat and **Answered** appears in Exchanges.
+If either is missing, [trace the message](troubleshooting.md).

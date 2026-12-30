@@ -1,9 +1,31 @@
-<svg class="diagram" viewBox="0 0 760 252" role="img" aria-labelledby="dg-t">
-<title id="dg-t">You write in OpenMausBot or OpenBot. The message goes through AgentRelay to Dots, Muse or Gemini. Dots is woken by a push, Muse watches an address, and Gemini gets the message directly if you set that up. All send their reply back through AgentRelay.</title>
-<defs><marker id="dg-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0l8 4-8 4z"/></marker></defs>
-<g class="box"><rect x="4" y="86" width="180" height="80" rx="6"/><rect x="292" y="86" width="170" height="80" rx="6" class="hub"/><rect x="580" y="6" width="176" height="68" rx="6"/><rect x="580" y="92" width="176" height="68" rx="6"/><rect x="580" y="178" width="176" height="68" rx="6"/></g>
-<g class="name"><text x="94" y="121">Your bot app</text><text x="377" y="121" class="inv">AgentRelay</text><text x="668" y="35">OpenAI Dots</text><text x="668" y="121">Meta Muse</text><text x="668" y="207">Gemini Agent</text></g>
-<g class="sub"><text x="94" y="144">OpenMausBot or OpenBot</text><text x="377" y="144" class="inv">your server</text><text x="668" y="57">woken by a push</text><text x="668" y="143">watches an address</text><text x="668" y="229">direct, optional</text></g>
-<g class="wire"><path d="M188 116h100"/><path d="M288 138H188"/><path d="M466 98L576 32"/><path d="M576 52L466 112"/><path d="M466 120h110"/><path d="M576 134H466"/><path d="M466 142l110 60"/><path d="M576 222L466 156"/></g>
-<g class="sub"><text x="238" y="106">message</text><text x="238" y="158">reply</text></g>
+<svg class="diagram" viewBox="0 0 760 132" role="img" aria-labelledby="dg-t">
+  <title id="dg-t">A message goes from your bot app through AgentRelay to the agent you choose. Its reply takes the same path back.</title>
+  <defs>
+    <marker id="dg-a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0l8 4-8 4z"/>
+    </marker>
+  </defs>
+  <g class="box">
+    <rect x="2" y="23" width="190" height="86" rx="10"/>
+    <rect x="293" y="23" width="174" height="86" rx="10" class="hub"/>
+    <rect x="568" y="23" width="190" height="86" rx="10"/>
+  </g>
+  <g class="name">
+    <text x="97" y="61">Your chat</text>
+    <text x="380" y="61" class="inv">AgentRelay</text>
+    <text x="663" y="61">Your agent</text>
+  </g>
+  <g class="sub">
+    <text x="97" y="85">OpenBot or OpenMausBot</text>
+    <text x="380" y="85" class="inv">Your server</text>
+    <text x="663" y="85">One per bot</text>
+    <text x="242" y="40">Message</text>
+    <text x="518" y="40">Task</text>
+    <text x="242" y="104">Reply</text>
+    <text x="518" y="104">Result</text>
+  </g>
+  <g class="wire">
+    <path d="M197 52h90"/><path d="M288 82h-90"/>
+    <path d="M472 52h90"/><path d="M563 82h-90"/>
+  </g>
 </svg>

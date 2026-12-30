@@ -99,15 +99,15 @@ def guides(base: str) -> list[Guide]:
     return [
         Guide(
             "dots", "OpenAI Dots",
-            "Dots wakes up by itself when a message arrives.",
+            "Once subscribed, Dots wakes up when a message arrives. Start with steps 1–3.",
             (
                 Step("Add the connector", "In ChatGPT, open the settings for apps and connectors, "
                      "add a custom MCP server and paste this address.", mcp),
                 Step("Approve it", connect.format(agent="dots")),
                 Step("Turn on the wake-up", "Send this to your Dot once.", DOTS_PROMPT),
-                Step("Avoid repeated approvals", "Optional. Type this in the Dots chat yourself: "
-                     "Dots does not trust permissions that arrive inside a task. Without it, Dots "
-                     "may also refuse to search the web for a task.", DOTS_RULE),
+                Step("Avoid repeated approvals", "Optional. Review the permissions below and "
+                     "remove any you do not want to grant. Give the rule to Dots yourself. "
+                     "Dots does not trust permissions that arrive inside a task.", DOTS_RULE),
             ),
             "Dots shows as Active or Ready at the top of Exchanges, with no problem listed.",
         ),
@@ -150,9 +150,9 @@ def guides(base: str) -> list[Guide]:
             (
                 Step("Add the connector", "On a computer, open gemini.google.com, then Settings "
                      "and Connected Apps. If you do not see it, open Personal Intelligence first. "
-                     "Under Custom apps, paste this address and click Next. Google offers this "
-                     "only in English, in the US, to adults with a personal account and History "
-                     "turned on. Source: https://support.google.com/gemini/answer/17209137", mcp),
+                     "Under Custom apps, paste this address and click Next. If the option is "
+                     "missing, check eligibility at "
+                     "https://support.google.com/gemini/answer/17209137", mcp),
                 Step("Approve it", connect.format(agent="gemini")),
                 Step("Ask it to check its tasks", "Nothing wakes Gemini with the connector alone. "
                      "When a message waits, type @ in Gemini, select AgentRelay and send this. "
@@ -178,8 +178,8 @@ def guides(base: str) -> list[Guide]:
         ),
         Guide(
             "grok", "Grok",
-            "Connect Grok discussions or Grok Bot over MCP so Grok can send messages to your "
-            "bots or other agents and answer tasks waiting in its inbox.",
+            "Connect Grok or Grok Bot. With the connector alone, ask Grok to check its inbox. "
+            "A webhook routine can wake Grok Bot automatically.",
             (
                 Step("Add the connector", "Open https://grok.com/connectors, click New Connector, "
                      "choose Custom and paste this address.", mcp),
@@ -193,47 +193,64 @@ def guides(base: str) -> list[Guide]:
                      "routine, send this when a task is waiting in its inbox.",
                      GROK_PROMPT),
             ),
-            "Grok can send a message to mausbot with task_assign, or return waiting tasks when "
-            "woken by the webhook or asked to check.",
+            "Grok submits a reply and you see it in the original chat.",
+        ),
+        Guide(
+            "duet", "Claude Duet",
+            "Experimental inbox only. Use this if your client supports a remote MCP connector "
+            "with OAuth. Duet has no automatic wake-up.",
+            (
+                Step("Add the connector", "Add a remote MCP connector in your client using "
+                     "this server address.", mcp),
+                Step("Approve it", connect.format(agent="duet")),
+                Step("Check the inbox", "After sending a message to the Duet bot, ask Duet "
+                     "to check within three minutes. Review each request before approving it.",
+                     'Call task_list with agent_id "duet". Read the pending request and send '
+                     'your answer with task_submit using the same task_id and agent_id "duet".'),
+            ),
+            "Duet submits a reply and you see it in the original chat.",
         ),
         Guide(
             "openmausbot", "OpenMausBot",
             "Give each cloud agent its own bot, so you can chat with it directly.",
             (
                 Step("Add a provider", "In config.json, add one entry like this per agent under "
-                     "\"instances\", then restart OpenMausBot. Use --target muse or "
-                     "--target gemini and another sessions file for those agents.",
+                     "\"instances\", then restart OpenMausBot. This example assumes the Linux "
+                     "service runs on the same machine. For each additional bot, change the "
+                     "provider name, display name, target and sessions file.",
                      '"agentRelayDots": {\n  "driver": "customAcp",\n'
                      '  "displayName": "OpenAI Dots (AgentRelay)",\n  "config": {\n'
                      '    "cli": "/opt/agentRelay/.venv/bin/agentRelay-acp --target dots '
-                     '--base-url http://127.0.0.1:8200 --env-file /opt/agentRelay/.env '
-                     '--sessions-path /opt/agentRelay/data/acp_dots.json"\n  }\n}'),
+                     '--only-target --base-url http://127.0.0.1:8200 --env-file '
+                     '/opt/agentRelay/.env --sessions-path '
+                     '/opt/agentRelay/data/acp_dots.json"\n  }\n}'),
                 Step("Create the bot", "Create a bot and select this provider as its default "
                      "model, not only in one conversation."),
                 Step("Let bots talk to each other", "Optional, Linux only. Put the bot IDs in "
                      ".env and restart AgentRelay. Each agent can only act as its own bot.",
                      "DOTS_BOT_ID=<bot id for Dots>\nMUSE_BOT_ID=<bot id for Muse>\n"
-                     "GEMINI_BOT_ID=<bot id for Gemini>\n"
+                     "GEMINI_BOT_ID=<bot id for Gemini>\nGROK_BOT_ID=<bot id for Grok>\n"
                      "RELAY_SOCKET=/run/agent-relay/roster.sock"),
                 Step("Receive messages from agents", "Optional. Add AgentRelay as an MCP server "
                      "named agent-relay, then create an incoming webhook with this prompt and set "
                      "its address as MAUSBOT_WEBHOOK_URL.", WEBHOOK_PROMPT),
             ),
-            "Send “Reply with OK” to the new bot. The exchange appears here.",
+            "The new bot replies OK in your chat and the dashboard shows Answered.",
         ),
         Guide(
             "openbot", "OpenBot",
             "Use OpenBot (openbot.run) instead of OpenMausBot, or both at the same time.",
             (
                 Step("Install the gateway", "On the computer that runs OpenBot, you need Python "
-                     "3.12 or newer. On Linux and Mac, use .venv/bin instead of .venv\\Scripts. "
-                     "Then note the full path of agentRelay-acp.",
+                     "3.12 or newer. Skip this if already installed. The commands below use "
+                     "PowerShell. On Linux or macOS, run .venv/bin/python -m pip install . "
+                     "for the last step. Note the full path of agentRelay-acp.",
                      "git clone https://github.com/simo255/AgentRelay.git\ncd AgentRelay\n"
-                     "python -m venv .venv\n.venv\\Scripts\\pip install ."),
+                     "python -m venv .venv\n.\\.venv\\Scripts\\python.exe -m pip install ."),
                 Step("Add a custom ACP agent", "In the provider settings of OpenBot, add a custom "
                      "ACP agent. The command is the full path of agentRelay-acp. Use these "
-                     "arguments, with a full path for the sessions file. For Muse or Gemini, use "
-                     "--target muse or --target gemini and another sessions file.",
+                     "arguments, replacing the sessions path with a writable absolute path. "
+                     "For each additional agent, change both the target and the sessions file.",
                      f"--target dots --only-target --base-url {base} --sessions-path "
                      "C:/AgentRelay/data/acp_dots.json"),
                 Step("Use a short command instead", "Optional, Linux and Mac only. Run this in the "
@@ -251,6 +268,6 @@ def guides(base: str) -> list[Guide]:
                      "OPENBOT_WEBHOOK_URL and OPENBOT_WEBHOOK_SECRET, then restart AgentRelay.",
                      OPENBOT_ALERT_PROMPT),
             ),
-            "Send “Reply with OK” to the new bot. The exchange appears here.",
+            "The new bot replies OK in your chat and the dashboard shows Answered.",
         ),
     ]

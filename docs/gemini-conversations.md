@@ -1,69 +1,47 @@
-# How a Gemini conversation works
+[Documentation](README.md) / [Direct Gemini](../integrations/gemini/README.md) / Conversations
 
-In Gemini, a conversation is not a list you append to. It is a chain, where each message points to
-the one before it:
+# Keep Gemini conversations separate
 
-```text
-"hello"  <-  "what's 2+2?"  <-  "and 3+3?"
+With [direct delivery](../integrations/gemini/README.md), each ACP session can continue its own Gemini discussion.
+A group uses its group key. The relay keeps these discussions separate from the main Gemini Agent conversation.
+
+| What you want | What to do |
+| --- | --- |
+| Follow up on a previous answer | Continue in the same chat with the same gateway sessions file. |
+| Start over in this chat | Wait for the current request to finish, then send `/new` or `/new Compare these menus`. |
+| Check which conversation is active | Send `/status`. After a reset it includes the conversation number. |
+| Renew your sign-in | Replace the login file only. Keep the neighboring thread files. |
+| Find a pending approval | Check the relay's conversation in Gemini, including the phone app if it is missing on the web. |
+
+`/new` changes the key for future requests. It leaves existing Gemini history intact.
+Separate keys still use one account and one direct worker. Requests can wait behind another chat.
+
+## What the relay saves
+
+With `GEMINI_SESSION_PATH` ending in `gemini_session.json`, the relay keeps two kinds of state beside it.
+
+| File | Contents |
+| --- | --- |
+| `gemini_session.threads.json` | Up to 500 recently updated entries, keyed by ACP session or group and reset generation |
+| `gemini_session.thread.json` | Fallback discussion for requests without a thread key |
+
+Each entry stores the conversation, request and response IDs from the last answer.
+Keep the directory writable and private. If saved state is unreadable, the relay refuses to continue.
+Restore a known good copy before retrying. Do not delete the shared map to reset one chat.
+
+```mermaid
+flowchart LR
+    A["Dinner chat"] --> B["Quote"] --> C["Cheaper menu"]
+    A -->|"/new"| D["New discussion"]
+    E["Travel chat"] --> F["Separate discussion"]
 ```
 
-A message that continues a discussion names three things:
+## Why the parent IDs matter
 
-- `conversationId`: which discussion
-- `parentRequestId`: the message it follows
-- `parentResponseId`: the answer it follows
+In early tests on 20 December 2026, sending just a conversation ID made earlier messages disappear from
+the web view. The new request lacked `parentRequestId` and `parentResponseId`.
+Two replies to the same parent could also hide one branch on the web while both remained visible on the phone.
 
-To show the discussion, Gemini seems to start at the newest message and walk back through those
-links.
-
-## How AgentRelay once wiped a discussion
-
-Early versions of the direct wake-up left out the two parent IDs. To Gemini, that meant "this is
-the first message of the discussion". The newest message had nothing behind it, so the page showed
-only that one:
-
-```text
-"hello"  <-  "what's 2+2?"        (no longer reachable)
-
-"12 + 30?"                        <-- the page now starts and ends here
-```
-
-It is probably the same mechanism as editing your first message in an AI chat: everything after it
-disappears, because you started a new branch from the top.
-
-Gemini Agent has only one discussion, so the new start took the place of the old one. Nothing
-looked wrong: Google accepted every message, Gemini answered correctly, and no delete request was
-ever sent. Sending only `conversationId` did not help. The sign was in the page's own data:
-`parentTurnIdentifiers` was `null`.
-
-## What AgentRelay does now
-
-AgentRelay no longer writes in the main Agent discussion. It has one discussion of its own, shared
-by every chat that reaches Gemini through AgentRelay. Its requests are still Gemini Agent requests
-(`isAgentChat`, `FEATURE_MODE_REMY`) but leave out `isAgentDirectMessage`, which means the main
-discussion.
-
-- The first message has no IDs, so Gemini opens a new discussion.
-- After each answer, the three IDs are saved in `gemini_session.thread.json`, next to the session
-  file. The next message follows them, also after a restart or a new sign-in.
-- If that file cannot be read, nothing is sent.
-- A reply that Google says did not come from Gemini Agent is refused.
-
-Gemini shows this discussion in the normal chat list, not on the Agent page. It does not know what
-was said in the main discussion.
-
-To start a new discussion, or if you deleted this one in Gemini, stop AgentRelay, delete
-`gemini_session.thread.json` and start it again.
-
-## What is known and what is a guess
-
-Tested live on 2026-12-20:
-
-- In the main discussion, without the parent IDs the earlier messages vanished from the page.
-- Two messages that follow the same one hide each other on the website only. The phone app showed
-  both, and Gemini still remembered the hidden one.
-- A message sent as described above was answered by Gemini Agent in a discussion of its own, and the
-  main discussion did not change.
-
-How Google stores the messages is a guess, because this interface is not documented. What happens
-when the saved discussion was deleted in Gemini is not tested.
+That observation did not establish that Google deleted any data. The interface is undocumented.
+AgentRelay now saves all three IDs and uses Agent mode without targeting the main direct-message discussion.
+See the [experiment log](../integrations/gemini/EXPERIMENTS.md) and [conversation tests](../tests/test_gemini_conversation.py).

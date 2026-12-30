@@ -129,7 +129,7 @@ dt{color:var(--soft)}
 .diagram text.inv{fill:var(--surface)}
 .diagram .wire path{fill:none;stroke:var(--soft);stroke-width:1.6;marker-end:url(#dg-a)}.diagram marker path{fill:var(--soft)}
 .tabs{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}
-.tabs a{padding:8px 16px;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--ink);text-decoration:none}
+.tabs a{padding:8px 12px;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--ink);text-decoration:none}
 .tabs a:hover{border-color:var(--soft)}
 .tabs a[aria-current]{background:var(--ink);border-color:var(--ink);color:var(--surface);font-weight:600}
 .guide>p{max-width:64ch}

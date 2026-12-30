@@ -1,4 +1,18 @@
-# Muse WebSocket worker and transport benchmark
+[Documentation](../../docs/README.md) / [Muse delivery](../../docs/muse-browser.md) / Worker
+
+# Build and operate the Muse worker
+
+Use this guide after setting up the [MCP watch and browser fallback](../../docs/muse-browser.md).
+The worker is optional and uses an unofficial account session. Private messages share one Muse conversation.
+
+| Goal | Instructions |
+| --- | --- |
+| Install direct delivery | [Build the bundle](#build-outside-the-python-application) |
+| Maintain the login | [Weekly renewal](#optional-weekly-renewal-on-a-linux-vps) · [Alert setup](#openbot-renewal-alerts) |
+| Compare transports | [Run a trial](#run-one-trial) · [Historical measurements](#vps-measurements-2026-12-19-utc) |
+
+Examples here use `/opt/agent-relay`. If you used the [Ubuntu guide](../../docs/linux.md),
+adapt these paths and the systemd units to `/opt/agentRelay` before installation.
 
 The production entry point is `build/direct.cjs --worker`. AgentRelay starts
 it automatically when [WebSocket delivery](../../docs/muse-browser.md) is enabled.

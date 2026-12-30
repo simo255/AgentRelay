@@ -1,52 +1,66 @@
-# Gemini Agent direct connection
+[Documentation](../../docs/README.md) / Gemini Agent
 
-AgentRelay can send a message straight to [Gemini Agent](https://gemini.google.com/agent) and return its answer to your chat. It needs no Gemini developer API key, and no browser runs on the server.
+# Receive Gemini replies automatically
+
+The [MCP connector](../../docs/setup.md#gemini-agent) lets Gemini check for messages when you ask.
+Direct delivery also lets the relay start a Gemini Agent turn and capture its reply when a message arrives.
 
 > [!WARNING]
-> This connection is optional and unofficial. It uses your own signed-in Google session through a call that Google does not document. It can stop working, Google may not allow it, and your account could be restricted. Without it, Gemini uses the MCP inbox.
+> This optional integration uses a signed-in Google web session and undocumented calls.
+> It can break, may be disallowed and could lead to account restrictions.
+> Anyone who gets the session file may gain account access. Keep it out of Git, chat, logs and screenshots.
 
 ## Sign in
 
-The sign-in script currently works on **Windows only**, with Google Chrome in its default folder. From the repository root, with AgentRelay installed in `.venv`:
+The export helper expects Windows with Chrome installed in its default location.
+From a [checkout with AgentRelay installed](../../docs/getting-started.md#try-it-locally), run:
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install playwright
 .\.venv\Scripts\python.exe integrations/gemini/login.py
 ```
 
-A separate Chrome profile opens, so your everyday profile is not used. Sign in, open <https://gemini.google.com/agent>, then close that window. The session is saved in `.agentrelay-gemini/session.json` in your home folder.
+A dedicated Chrome profile opens. Sign in, visit [Gemini Agent](https://gemini.google.com/agent)
+and close that window. The helper saves `.agentrelay-gemini/session.json` under your home folder.
 
 ## Turn it on
 
-1. Copy the session file to your server, for example as `secrets/gemini_session.json` in the AgentRelay folder. Only the service account should be able to read it (`chmod 600`).
-2. Set `GEMINI_SESSION_PATH` in `.env` to its full path.
-3. Restart AgentRelay.
-4. Add a Gemini bot with the [setup guide](../../docs/setup.md#gemini-agent), then send it a message.
+1. Transfer the session privately to the server. On native Linux use `/opt/agentRelay/secrets/gemini_session.json`,
+   owned by the relay account with mode `0600` inside its private writable directory.
+2. Set `GEMINI_SESSION_PATH` in `.env` to that absolute path. For containers, use the [Docker path](#docker).
+3. Restart the service. Add a bot with `--target gemini --only-target` and its own sessions file.
+4. [Send a test message](../../docs/getting-started.md#send-your-first-message).
+   Confirm it comes back without manually checking the inbox. Check the phone app for any pending approval.
 
-The session file gives access to your Google account. Never share it, commit it or paste it in a chat.
-
-To turn the connection off, empty `GEMINI_SESSION_PATH` and restart AgentRelay.
+To revert to the inbox, clear `GEMINI_SESSION_PATH` and restart or recreate the service.
 
 ## Docker
 
-The supplied Compose file mounts the host directory `./data` at `/app/data`. On a Linux Docker host, use a private subdirectory outside `data/files`. From the repository root, with the exported file already transferred securely to the host, run:
+The supplied Compose file mounts `./data` at `/app/data`. Use a private subdirectory outside `data/files`.
+On the Linux host, from the repository root:
 
 ```bash
 install -d -m 700 ./data/gemini
 install -m 600 /path/to/session.json ./data/gemini/gemini_session.json
 ```
 
-Set `GEMINI_SESSION_PATH=/app/data/gemini/gemini_session.json` in `.env`. Recreate the service with `docker compose up -d --force-recreate agentrelay`, using the same project and environment as the original deployment. A plain restart does not reload `.env`.
+Set `GEMINI_SESSION_PATH=/app/data/gemini/gemini_session.json` in `.env`.
+Run `docker compose up -d --force-recreate agentrelay` using the original project and environment.
+A plain container restart does not reload `.env`. Keep the directory writable so the relay can replace
+the file atomically and save thread IDs alongside it.
 
-Keep the directory writable by the container. The relay replaces the file atomically and stores the thread beside it. A read-only mount or a bind mount of just the file prevents replacement. Protect backups of this directory like your Google login.
+## Everyday use and recovery
 
-## Good to know
+| Situation | What to do |
+| --- | --- |
+| Start a separate discussion | Use `/new` between requests. [How thread keys work](../../docs/gemini-conversations.md) |
+| Check the requested effort | Use `/status`. When available, the exchange's technical details include provider-reported model information. |
+| Sign-in expired | Export a fresh session and replace only the login file. Preserve neighboring thread files. |
+| Delivery uncertain | Inspect Gemini before resending. The relay avoids automatic replays. |
+| Chat stopped | Gemini may still finish an active request. A later request may wait for it. |
 
-- The relay checks the login when a message arrives. If Google shows a signed-out page, it tries Google's unofficial RotateCookies endpoint once and checks the Agent page again if cookies were returned. It never retries a sent message. There is no background polling.
-- A successful rotation response does not guarantee a working login. If the Agent page still requires sign-in, sign in again and replace the server session file. Keep the separate thread file.
-- New exports keep cookie expiration times (Unix seconds). Older files lack this information until cookies are replaced. INFO logs show cookie names and expiry changes without values.
+The relay checks the session on demand and can try cookie rotation after a sign-out.
+With `GEMINI_PROFILE_PATH` configured it can also attempt renewal through a dedicated Chrome profile.
+Ordinary direct delivery requires neither a Gemini developer API key nor a continuously running browser.
 
-- AgentRelay uses a Gemini discussion of its own, shared by every chat that reaches Gemini through it. See [how a Gemini conversation works](../../docs/gemini-conversations.md).
-- If delivery is uncertain, the message is reported as uncertain and is not sent again.
-- Stopping a chat does not stop Gemini. If Gemini already has the message, it may still finish the work, and the chat says so. Its late answer is not shown in the chat, and your next message waits until Gemini is done.
-- The production code is in `src/agentRelay/bridges/gemini_*.py`. Apart from the sign-in, this folder holds development probes and their tests. Their results are in [EXPERIMENTS.md](EXPERIMENTS.md).
+[Implementation](../../src/agentRelay/bridges/gemini_bridge.py) · [Historical experiment log](EXPERIMENTS.md) · [Troubleshooting](../../docs/troubleshooting.md)

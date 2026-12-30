@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 306" width="1040" height="306" role="img" aria-labelledby="title desc">
+  <title id="title">One chat with a bot for each agent</title>
+  <desc id="desc">A message from the Dots bot in OpenBot travels through AgentRelay to OpenAI Dots. Its reply returns to the same chat. Muse and Gemini are separate bot choices.</desc>
+  <defs>
+    <linearGradient id="sky" x2="1" y2=".6">
+      <stop stop-color="#111d32"/><stop offset="1" stop-color="#0d1425"/>
+    </linearGradient>
+    <pattern id="grid" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#516682" opacity=".38"/>
+    </pattern>
+    <style>
+      text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif; fill:#f0f6ff; font-size:19px }
+      .label { font-size:14px; font-weight:700; letter-spacing:2px; fill:#99afc8 }
+      .bold { font-weight:650 }
+      .small { font-size:16px; fill:#b4c8e2 }
+      .mint { fill:#63e7c5 }
+      .line { stroke-linecap:round; stroke-linejoin:round; fill:none }
+    </style>
+  </defs>
+  <rect width="1040" height="306" rx="18" fill="url(#sky)"/>
+  <rect width="1040" height="306" rx="18" fill="url(#grid)"/>
+  <text x="38" y="42" class="label">YOUR CHAT</text>
+  <text x="568" y="42" class="label" text-anchor="middle">YOUR SERVER</text>
+  <text x="774" y="42" class="label">CONNECTED AGENTS</text>
+  <g stroke="#344863" fill="#17253b">
+    <rect x="36" y="61" width="348" height="212" rx="14"/>
+    <path d="M36 110H384"/>
+    <rect x="769" y="138" width="235" height="58" rx="12"/>
+    <rect x="769" y="215" width="235" height="58" rx="12"/>
+    <rect x="769" y="61" width="235" height="58" rx="12" fill="#153337" stroke="#63e7c5"/>
+  </g>
+  <circle cx="61" cy="86" r="5" fill="#63e7c5"/>
+  <text x="78" y="92" class="bold">OpenBot</text>
+  <text x="171" y="92" class="small">/  Dots bot</text>
+  <rect x="110" y="128" width="254" height="56" rx="12" fill="#304b75"/>
+  <text x="126" y="151">Can we host 24 people</text>
+  <text x="126" y="173">on a $900 budget?</text>
+  <text x="56" y="208" class="small mint bold">Dots</text>
+  <text x="56" y="232">We’re $48 over. Ask for a</text>
+  <text x="56" y="254">room rate of $612 or less.</text>
+  <g class="line" stroke-width="2.5">
+    <path stroke="#435a77" stroke-dasharray="4 7" d="M614 167H769M614 167C705 167 674 244 769 244"/>
+    <path stroke="#63e7c5" d="M384 141H523M614 141C672 141 663 90 761 90m-8-7 8 7-8 7"/>
+    <path stroke="#bcd6fd" d="M769 107C690 107 701 181 614 181M523 181H392m8-7-8 7 8 7"/>
+  </g>
+  <text x="454" y="128" text-anchor="middle" class="small mint">Message</text>
+  <text x="454" y="206" text-anchor="middle" class="small">Reply</text>
+  <g transform="translate(520 111) scale(2.4)">
+    <rect x="1" y="1" width="38" height="38" rx="11" fill="#16263e" stroke="#445875"/>
+    <g class="line" stroke-width="3.2">
+      <path stroke="#63e7c5" d="M9 17v-1a3 3 0 0 1 3-3h17m-5-5 5 5-5 5"/>
+      <path stroke="#fafbff" d="M31 23v1a3 3 0 0 1-3 3H11m5 5-5-5 5-5"/>
+    </g>
+  </g>
+  <text x="568" y="238" class="bold" text-anchor="middle">AgentRelay</text>
+  <g class="line" stroke-width="2.5">
+    <path stroke="#63e7c5" d="M794 90l6 6 12-13"/>
+    <circle cx="803" cy="167" r="7" stroke="#819bbb"/>
+    <circle cx="803" cy="244" r="7" stroke="#819bbb"/>
+  </g>
+  <text x="833" y="97" class="bold mint">OpenAI Dots</text>
+  <text x="833" y="174">Meta Muse</text>
+  <text x="833" y="251">Gemini Agent</text>
+</svg>

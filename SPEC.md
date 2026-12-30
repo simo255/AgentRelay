@@ -1,126 +1,118 @@
-# SPEC.md — AgentRelay (Open Source Multi-Agent MCP Orchestrator)
+[AgentRelay](README.md) / [Documentation](docs/README.md) / Architecture
 
-## 1. Vision & Objective
-**AgentRelay** is an open-source (MIT), 100% self-hosted server acting as a **bidirectional gateway** between five actors:
-1. **OpenMausBot (MausBot)** — Primary HQ (desktop + mobile) and local execution.
-2. **OpenAI Dots** — Cloud agent connected over remote MCP + real-time wakeup (MCP Events 2.0).
-3. **Claude Duet** — Cloud agent connected over remote MCP + async inbox.
-4. **Gemini Agent** — Cloud agent using the same async MCP inbox.
-5. **Meta Muse** — MCP inbox with optional on-demand WebSocket delivery for a single owner's private chats. See [delivery and fallback](docs/muse-browser.md).
+# How AgentRelay delivers a message
 
-**Strict Constraints:**
-- Zero dependency on Slack or any paid third-party SaaS.
-- **Bidirectional** communication: MausBot can delegate to every agent; conversely, each agent can delegate tasks to MausBot or each other.
-- Cleanly exposable over **HTTPS on port 443** (required by OpenAI and Anthropic remote MCP connectors).
+A chat app starts a local ACP gateway. The gateway sends requests to a FastAPI server.
+The server stores tasks, notifies agents and correlates replies. A cloud agent can also
+use the MCP server directly without starting a gateway.
 
----
-
-## 2. Tech Stack
-- **Language:** Python 3.12+
-- **Backend & API:** FastAPI + Uvicorn (async)
-- **MCP Protocol:** Official Python `mcp` SDK (`Streamable HTTP` transport mounted at `/mcp`) + MCP 2.0 Events (`io.modelcontextprotocol/events`)
-- **Database:** SQLite via `aiosqlite` + `SQLAlchemy 2.0` (async) — easy migration to PostgreSQL via `DATABASE_URL`
-- **Dashboard:** FastAPI + Jinja2 + plain JavaScript + Server-Sent Events (SSE), with no build step
-- **Testing & Quality:** `pytest`, `pytest-asyncio`, `httpx`, `ruff`
-- **Deployment:** `Dockerfile`, `docker-compose.yml`, Caddy or Cloudflare Tunnel (`cloudflared`), plus `systemd` playbook in `AGENTS.md`
-
----
-
-## 3. Repository Layout
-
-```text
-src/agentRelay/
-├── main.py            # FastAPI app, /mcp mount
-├── config.py          # Settings from .env
-├── auth.py            # Bearer tokens and OAuth 2.1 PKCE
-├── acp/               # agentRelay-acp: the provider for OpenMausBot, OpenBot and other apps
-│   ├── apps.py        # List of chat app adapters
-│   ├── base.py        # What an adapter must provide
-│   ├── gateway.py     # JSON-RPC over stdin/stdout
-│   ├── native.py      # OpenMausBot adapter
-│   ├── openbot.py     # OpenBot adapter
-│   ├── roster.py      # Per-turn channel between server and gateway
-│   └── sessions.py    # Saved chat sessions
-├── api/
-│   ├── routes_tasks.py
-│   └── routes_wake.py # Public wake-up counter for Muse
-├── bridges/           # One wake-up method per agent
-├── core/              # Agents (agents.py), chat apps (apps.py), schemas, event bus, router
-├── db/                # SQLite models and repository
-├── mcp_server/        # MCP tools and MCP Events
-└── ui/
-    ├── monitor.py     # Exchanges, agent states, problem detection
-    ├── problems.py    # Cause and fix of every problem
-    ├── setup_guide.py # Setup steps and prompts
-    ├── routes_ui.py
-    └── templates/
-docs/                  # setup.md and troubleshooting.md are generated
-scripts/deploy.py      # Installs one commit on every target
-tests/
+```mermaid
+flowchart TB
+    subgraph Local["Chat computer"]
+        App["OpenBot or OpenMausBot"] <-->|"ACP on stdio"| Gateway["agentRelay-acp"]
+    end
+    subgraph Server["Relay server"]
+        API["Task API"] <--> Router["AgentRouter"]
+        Router <--> DB[("SQLite")]
+        Router <--> MCP["MCP tools"]
+        Router --> Bridge["Delivery bridges"]
+        DB --> UI["Exchanges dashboard"]
+    end
+    Gateway <-->|"HTTP requests and waits"| API
+    Bridge -->|"Wake or direct delivery"| Agent["Cloud agent"]
+    Agent <-->|"MCP over HTTPS"| MCP
 ```
 
----
+[Get started](docs/getting-started.md) · [Connector instructions](docs/setup.md) · [Settings](.env.example) · [Add an adapter](docs/add-an-app.md)
 
-## 4. Data Model (SQLite)
+## Trace one request
 
-### `agents`
-- `id` (str, PK): `"mausbot" | "dots" | "duet" | "gemini" | "muse"`
-- `display_name` (str)
-- `connection_mode` (str): `"mcp_push" | "mcp_pull" | "local_hub"`
-- `status` (str): unused. The API returns `"active" | "ready" | "asleep" | "disconnected"`, deduced
-  from the login, the last activity and the wake-up signal
-- `last_seen_at` (datetime)
-- `metadata_json` (JSON)
+For a Dots bot in OpenBot, with the event subscription already active, a request follows this path.
 
-### `tasks` (Inter-Agent Queue)
-- `id` (UUID, PK)
-- `parent_task_id` (UUID, nullable, FK → `tasks.id`)
-- `from_agent` (str, FK → `agents.id`)
-- `to_agent` (str, FK → `agents.id`)
-- `title` (str)
-- `instructions` (text)
-- `context_refs` (JSON) holds internal delivery reservations. A `muse_ws` reservation excludes the task from the MCP inbox and public wake signal. Only a pre-send failure or a recognized group turn releases it to MCP.
-- `status` (str, indexed): `"queued" | "dispatched" | "in_progress" | "completed" | "failed"`
-- `result` (text, nullable)
-- `error_message` (text, nullable)
-- `created_at` (datetime)
-- `updated_at` (datetime)
+```mermaid
+sequenceDiagram
+    participant C as Chat app
+    participant G as ACP gateway
+    participant R as AgentRelay
+    participant D as Dots
+    C->>G: session/prompt
+    G->>R: POST /api/tasks
+    R-->>G: Task ID
+    R-->>D: task.assigned
+    G->>R: Wait for that ID
+    D->>R: task_list
+    opt Work takes time
+        D->>R: task_progress
+    end
+    D->>R: task_submit for the same ID
+    R-->>G: Result
+    G-->>C: Answer in the original session
+```
 
-### `deliveries`
-What must still happen for an open task. Rows are deleted when the task closes.
-- `task_id` (FK → `tasks.id`) and `kind` (PK): `"wake"` retries a failed wake-up, `"reply"` reminds an agent that read the message, `"worker"` marks a message held by the direct Muse or Gemini worker
-- `attempt` (int), `due_at` (datetime, nullable, indexed)
-- `data_json` (JSON): for a worker, whether the message was sent
+The wake signal and the gateway wait can overlap. A successful webhook confirms delivery of a signal.
+To verify an exchange, follow the task ID to a result and check the originating chat.
+For a direct Gemini or Muse turn the worker captures the agent's own answer.
+For [teammate assignments](docs/bot-delegation.md) the report starts a follow-up turn.
 
-### `event_logs`
-- `id` (int, PK autoincrement)
-- `event_type` (str): `"task_created" | "agent_woken" | "task_progress" | "task_completed" | "sync_error" | "alert_sent"`
-- `source_agent` (str)
-- `target_agent` (str, nullable)
-- `payload_json` (JSON)
-- `created_at` (datetime)
+## Where to look in the code
 
----
+| Responsibility | Entry point |
+| --- | --- |
+| Create app, register bridges, resume work | [main.py](src/agentRelay/main.py) |
+| Agent IDs, aliases and timeouts | [core/agents.py](src/agentRelay/core/agents.py) |
+| App recognition and prompt handling | [core/apps.py](src/agentRelay/core/apps.py) · [acp/apps.py](src/agentRelay/acp/apps.py) |
+| ACP sessions, commands, files and replies | [gateway.py](src/agentRelay/acp/gateway.py) · [sessions.py](src/agentRelay/acp/sessions.py) |
+| Create, dispatch, wait, steer, submit and cancel | [routes_tasks.py](src/agentRelay/api/routes_tasks.py) · [router.py](src/agentRelay/core/router.py) |
+| Inbox, push, webhooks and direct workers | [bridges](src/agentRelay/bridges/) |
+| Connector authentication and events | [auth.py](src/agentRelay/auth.py) · [mcp_server](src/agentRelay/mcp_server/) |
+| Exchange views, status and diagnosis | [monitor.py](src/agentRelay/ui/monitor.py) · [problems.py](src/agentRelay/ui/problems.py) |
 
-## 5. MCP Server Specification (`/mcp`)
+## MCP tools
 
-### Authentication
-1. **Static Bearer Token** (`Authorization: Bearer <HUB_API_TOKEN>`) for MausBot and compatible MCP clients.
-2. **Self-Hosted OAuth 2.1 PKCE** (`/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, `/.well-known/openid-configuration`, `/oauth/register`, `/oauth/authorize`, `/oauth/token`) persisted to disk (`oauth_state.json`).
+Use `/mcp` with an agent-bound OAuth login or configured agent token.
+The gateway's admin bearer token has broader access. [Credential boundaries](SECURITY.md).
 
-### Exposed MCP Tools & Events
-1. `task_assign(from_agent, to_agent, title, instructions, wake_target=True)`
-2. `task_list(agent_id, status="pending")`
-3. `task_submit(task_id, agent_id, result, status="completed")`, preceded by `file_send(agent_id, task_id, name, text | base64_data | files)` for each file of the reply ([files](docs/files.md))
-4. `task_progress(task_id, agent_id, note)`
-5. `hub_status()`
-6. `mausbot_list_bots`, `mausbot_coordinate`, `mausbot_assignment_status`: see `docs/bot-delegation.md`
-7. **MCP 2.0 Events:** `events/list`, `events/subscribe`, `events/unsubscribe` exposing `task.assigned` with Standard Webhooks HMAC-SHA256 delivery.
+| Tool | Contract |
+| --- | --- |
+| `hub_status` | Agent status, last activity and pending counts |
+| `task_assign` | Supply your own `from_agent`, recipient, title and instructions. Save the returned `task_id`. `wake_target` defaults to true. |
+| `task_list` | `pending` includes queued, dispatched and in-progress requests. `sent` returns your ten most recent outgoing tasks. |
+| `task_progress` | Update a long-running task with a short note. The request remains open. |
+| `task_submit` | Return a result or failure for the same task ID under the recipient's identity. Follow `reply_required` when present. |
+| `file_read` / `file_send` | Read a private inbound file or attach a file before submitting a reply. [File formats](docs/files.md) |
+| `mausbot_list_bots` | Get exact reachable bot IDs for the current task and turn. |
+| `mausbot_coordinate` / `mausbot_assignment_status` | Hand off work and check progress within the host's permissions. [Limits](docs/bot-delegation.md#delegation) |
+| `group_history` | Retrieve bounded excerpts from the active group. [Scope](docs/bot-delegation.md#group-context) |
 
----
+The MCP Events extension supports `events/list`, `events/subscribe` and `events/unsubscribe`.
+Dots subscribes to `task.assigned`. The callback challenge and deliveries use Standard Webhooks signatures.
+See [the deployment playbook](AGENTS.md) for discovery, redirect and subscription compatibility checks.
 
-## 6. Acceptance Criteria
-- `uvicorn agentRelay.main:app` starts cleanly locally and in Docker with automatic SQLite table creation.
-- Authenticated MCP clients can invoke all tools and MCP 2.0 Events on `/mcp`.
-- Tasks assigned from MausBot to Dots wake Dots in real time and return results to MausBot on `task_submit`, updating the `/ui` exchanges over SSE.
-- `pytest` passes 100% and `ruff check` reports 0 errors.
+## Storage and recovery
+
+The [models](src/agentRelay/db/models.py) and [repository](src/agentRelay/db/repository.py)
+define the current SQLite schema. The dashboard derives user-facing states from these records.
+
+| Data | Purpose |
+| --- | --- |
+| `agents` | Registered identities and last activity. Live status also uses login validity and wake information. |
+| `tasks` | One request, source, destination, optional parent, chat app, thread key, delivery flags, result or error and timestamps |
+| `deliveries` | Pending wake attempts, reply reminders and direct-worker reservations, keyed by task and kind |
+| `event_logs` | Recorded events used for diagnostics and timing |
+
+A task starts `queued`, may become `dispatched` or `in_progress`, and ends `completed` or `failed`.
+A failed wait caused by a chat timeout can still accept a late answer. An explicit stop refuses it.
+
+The router resumes pending deliveries at startup. A direct worker records whether it has sent the request.
+After an interrupted send, Muse can look for a finished reply in history. Gemini reports uncertainty.
+Avoid automatic replays when delivery may have happened.
+
+OAuth state, subscriptions, [files](docs/files.md), gateway session history and
+[Gemini thread keys](docs/gemini-conversations.md) also live on disk outside SQLite.
+Back up the relevant directories together. [Storage and privacy](SECURITY.md).
+
+## Verification
+
+Run [the local checks](CONTRIBUTING.md) for changes to the gateway or MCP server.
+After deployment, check `/health`, verify OAuth discovery and MCP, then [test a real bot](docs/getting-started.md#send-your-first-message).
+For a missing answer, use the [troubleshooting guide](docs/troubleshooting.md).

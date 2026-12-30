@@ -45,13 +45,13 @@ if not env_path.exists():
     env_path.write_text(f"""HUB_BASE_URL=https://<PUBLIC_HOST>
 HUB_API_TOKEN={secrets.token_urlsafe(32)}
 HUB_OAUTH_ADMIN_PASSWORD={secrets.token_urlsafe(18)}
-UI_USERNAME=admin
+UI_USERNAME=relay-owner
 UI_PASSWORD={secrets.token_urlsafe(18)}
 OAUTH_STATE_PATH=/opt/agentRelay/data/oauth_state.json
 DATABASE_URL=sqlite+aiosqlite:////opt/agentRelay/data/agentRelay.db
 
 MAUSBOT_MCP_URL=
-MAUSBOT_WEBHOOK_URL=http://127.0.0.1:8800/hooks/<YOUR_HOOK_ID>/<YOUR_HOOK_SECRET>
+MAUSBOT_WEBHOOK_URL=
 MAUSBOT_WEBHOOK_SECRET=
 MAUSBOT_TIMEOUT_SEC=15.0
 
@@ -61,7 +61,11 @@ MCP_SUBSCRIPTIONS_PATH=/opt/agentRelay/data/mcp_subscriptions.json
 """, encoding='utf-8')
     env_path.chmod(0o600)
 PY
+chown agentrelay:agentrelay /opt/agentRelay/.env
 ```
+
+For a guided walkthrough, see [the Ubuntu guide](docs/linux.md). Add the optional
+[OpenMausBot webhook](docs/setup.md#openmausbot) only after creating it.
 
 ### Step 3 — `systemd` Service (`/etc/systemd/system/agentRelay.service`)
 

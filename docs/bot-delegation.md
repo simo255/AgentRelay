@@ -1,124 +1,135 @@
-# Native tools for Dots and Muse: roster and delegation
+[Documentation](README.md) / Working with other bots
 
-The text below describes Dots. Muse works the same way through its own bot, set with
-`MUSE_BOT_ID` and a provider using `--target muse`. Both share `RELAY_SOCKET`. Each agent
-can only use turns of its own bot. Gemini Agent too, with `GEMINI_BOT_ID`, `--target gemini` and the direct
-wake-up (`GEMINI_SESSION_PATH`).
+# Ask another bot for help
 
-Run a single AgentRelay server and the ACP gateway under the same trusted Linux account.
-Set both values in the service environment and the gateway's --env-file.
+| Where you start | How to ask | Where to find the answer |
+| --- | --- | --- |
+| A bot's chat or channel | Name a teammate and ask the bot to consult it | Your chat, often as a follow-up turn |
+| A cloud agent's own app | Ask it to [send a task](#direct-messages-between-agentrelay-agents) through AgentRelay | The sender's recent tasks |
 
-```dotenv
-DOTS_BOT_ID=<internal OpenMausBot bot ID>
-RELAY_SOCKET=/run/agent-relay/roster.sock
+## Try a second opinion
+
+[Connect two bots](setup.md) and test each one separately. For a shared channel, add both as members.
+Use your own bot names. Send this to Dots in a private chat.
+
+> Ask the Muse bot for a second opinion. We have $900, a $660 room and 24 guests.
+> Would a $9 menu fit? Give me the total and how much is left. Don't book anything.
+
+```mermaid
+sequenceDiagram
+    participant You
+    participant App as Chat app
+    participant D as Dots via AgentRelay
+    participant M as Muse bot
+    You->>App: Ask Dots to consult Muse
+    App->>D: Start the request
+    D->>App: Ask Muse to check the numbers
+    App->>M: Deliver the question
+    M-->>App: Total $876, leaving $24
+    App->>D: Start a follow-up with the report
+    D-->>App: Return the recommendation
+    App-->>You: Show it in the original chat
 ```
 
-Use the dedicated provider with `--target dots`. The ID locks that provider to Dots,
-including model changes and session restores. Other providers should use separate session files.
-The socket directory must be owned by the service user with mode 0700.
-The listener checks Linux peer credentials in both directions. Processes running under
-the same account are inside the trust boundary. Keep the socket outside the web root.
-
-The gateway accepts the local OpenMausBot stdio agents proxy under
-`~/.openmausbot-server/current`, bundled Node and the local harness on port 8799.
-Only the gateway starts the proxy. Its authorization stays in memory in the native
-processes. The server receives an immutable link to the active turn, never the OMB token.
-
-Refresh the external connector after installation. In a private or group turn,
-Dots reads the matching task ID and `mausbot.turn_id` from `task_list` and passes
-both to `mausbot_list_bots`. The reply contains scope and native peer IDs and names.
-Treat names as labels. Sender and mention are unknown.
-The Dots account can see its own pending tasks. A turn ID correlates a request with
-one of those tasks, it does not authenticate a human sender.
-
-The roster is cached for the turn while the connection is active. Closing a turn,
-losing IPC or restarting the server invalidates the route. Do not replay on another
-turn. A fresh ACP prompt creates a fresh route. Without a working route normal chat
-continues, but the tool is unavailable. Check the service log for roster registration
-and read counts. No colleague names or native credentials are needed for diagnostics.
-
-## Delegation
-
-`mausbot_coordinate` hands a question or work to 1-4 colleagues as Dots, and
-`mausbot_assignment_status` reads its progress. Dots is told to delegate only when the
-message explicitly asks for another bot.
-
-- Targets must be exact IDs from the live roster. Names are refused because two bots can share one.
-- The same request in one turn is sent once. A retry, even after a lost HTTP request, reads the
-  first receipt. If the channel drops after the send, the outcome is reported as uncertain and
-  nothing is resent.
-- A turn allows 4 delegations and 12 native calls. OpenMausBot's own reach, level and loop rules
-  still apply.
-- Dots ends its turn after delegating. OpenMausBot resumes Dots with the report, which reaches
-  Dots as a new task with a new turn ID.
-
-The server and gateway halves must be the same version. Restart both when updating.
+An acknowledgment only confirms the handoff. Look for the **follow-up** in chat.
+[Exchanges](dashboard.md) can show **Result from other bots** as a new request.
+The original bot still owns the final answer.
 
 ## OpenBot
 
-OpenBot needs none of the settings above. It gives each session a tool server on `127.0.0.1`. The
-gateway uses the same per-turn limits as above. Upgrade both the server and gateway and
-start a fresh ACP process before testing channel assignments.
+Use a dedicated [OpenBot provider](setup.md#openbot) per bot. Start a fresh gateway after upgrading
+both ends. OpenBot supplies a local tool server per session. You can run AgentRelay on another computer.
 
-- Private chats use `list_agents` and `send_message`.
-- For shared assignments the gateway reads OpenBot's channel, owner and request message
-  from that turn. It checks the source with `channel_history` and filters reachable agents
-  to other channel members. If OpenBot omits the member list on a resumed turn, the gateway
-  uses `list_channels` for that channel. History text is never returned by the roster tool.
-- `mausbot_coordinate` calls `channel_assign` once per selected member. OpenBot posts the task as
-  a message from the delegating agent. Notes for the recipient only (opinion only, correction,
-  done when) go in the assignment's expected result, which OpenBot does not show in the chat. OpenBot retains
-  ownership and permission checks. The original agent stays responsible for the final reply.
-  Each accepted subtask has a separate ID. Check individual receipts before claiming success.
-  Failed channel operations never fall back to private messages or transfer ownership.
-- The adapter uses directly advertised tools or OpenBot's own `tool_call` wrapper.
-  A missing or ambiguous assignment fails the turn closed so the raw envelope is never forwarded
-  and delegation is never attempted. An assignment ID
-  cannot be used as a channel reply message ID.
+- **Private chat** uses OpenBot's `list_agents` and `send_message`.
+- **Channel** uses `channel_assign` for each selected member. OpenBot posts the assignment as the delegating bot.
+  Recipient instructions such as a completion condition go in the expected result.
+- **Permissions** stay with OpenBot. The gateway verifies the source message with `channel_history`, limits targets
+  to reachable channel members and can use `list_channels` when a resumed turn lacks a member list.
+  Failed channel assignments never become private messages.
+- **Transport** uses the advertised tools or OpenBot's `tool_call` wrapper. The gateway opens `/api/turn`
+  with `HUB_API_TOKEN` per turn. The OpenBot token stays local. AgentRelay receives prompts, routing
+  metadata and tool results. Missing or ambiguous assignments are rejected. An assignment ID cannot serve as a reply message ID.
 
-- OpenBot can run on another computer than AgentRelay, so the gateway opens a WebSocket to
-  `/api/turn` for each turn. Only `HUB_API_TOKEN` can open it, never the login of a cloud agent.
-- The OpenBot token stays in the gateway. The relay receives the prompt, routing metadata
-  and tool results, so protect stored channel messages like private chats.
-- `mausbot_assignment_status` shows what each agent is doing now, not one assignment.
-- OpenBot starts a new turn with the answer, which reaches Dots or Muse as a new task.
+## OpenMausBot
+
+Use the [Linux service](../AGENTS.md) and [one dedicated provider per agent](setup.md#openmausbot).
+Run one relay and the gateway under the same trusted Linux account. For Dots, set the following
+in the service environment and the gateway's `--env-file`.
+
+```dotenv
+DOTS_BOT_ID=<internal bot ID for the Dots provider>
+RELAY_SOCKET=/run/agent-relay/roster.sock
+```
+
+1. Use `--target dots` and a separate sessions file. The ID binds the provider to Dots across model changes and restores.
+   Set `MUSE_BOT_ID`, `GEMINI_BOT_ID` or `GROK_BOT_ID` only for corresponding bots you use.
+   Gemini's direct route also needs [its session](../integrations/gemini/README.md).
+2. Keep the socket directory outside the web root, owned by that account with mode `0700`.
+   The listener and gateway check Linux peer credentials. Processes under the same account are trusted.
+3. Restart both ends and refresh the agent's MCP connector. To disable this integration,
+   remove the bot ID and socket settings and restart both ends.
+
+The gateway alone starts the local stdio agents proxy under `~/.openmausbot-server/current` with bundled Node
+and the harness on port 8799. Authorization stays in the native processes.
+If normal chat works but the roster is unavailable, check the service log for registration and read counts.
 
 ## Group context
 
-For a shared assignment the gateway sends a short group label, the request, any explicit
-reply quote and results attributed to the assigned teammates. OpenBot's routing packet,
-saved memories and unrelated transcript stay out of the normal message. A resumed turn
-reuses the name for the same channel and agent. When a name is unavailable, including
-OpenMausBot rooms, the gateway uses a short stable label derived from the thread.
+The agent receives a short group label, the request, a quoted reply if present and relevant teammate results.
+The usual prompt leaves out OpenBot's routing envelope, saved memories and unrelated messages.
+A missing name becomes a stable label based on the thread. Labels help the agent follow the conversation.
+They cannot isolate a provider's shared memory.
 
-When OpenBot asks this gateway to select responders with its internal JSON routing job,
-the gateway answers locally, never as a cloud task, the way a native lead's model would:
+| Message to a group | When OpenBot asks the gateway to choose responders |
+| --- | --- |
+| “Everyone, check these numbers” | All members. “Other bots” excludes the lead. |
+| “Dots and Muse, each give an estimate” | The named members answer individually. |
+| “Dots, ask Muse and combine the answers” | Dots gets the request and coordinates. |
+| Ambiguous request or comparison | The lead handles it. |
 
-- A message to the whole group ("ask the bots here", "everyone", "tout le monde") goes to
-  every member, and "the other bots" to every member except the lead.
-- A message that names members goes to them, unless it starts with one member's name and tells
-  that member to ask or combine the others ("Gemmy, ask Meta..."): then it goes to that member only.
-- A request to combine or compare several answers, and anything unclear, goes to the lead.
+Selection runs locally. Private chats, mentions and replies to a member bypass this selector.
+Direct selections show OpenBot's assignment line. Lead-initiated handoffs appear as messages from the lead.
 
-Picked members answer directly, and the chat shows only OpenBot's "Assigned to" line. Each one is
-told which others answer the same request, so it does not delegate it again. When the lead
-delegates with `mausbot_coordinate`, OpenBot shows each handoff as a message from the lead.
-There is no role-based selection. Private messages, @mentions and replies to a member's
-message bypass this selector.
+If an earlier point matters, `group_history` returns up to six excerpts of 800 characters each for the
+current task and turn. OpenBot reads visible channel history on demand. OpenMausBot uses prior turns scoped
+to the same agent, room and ACP session. Refresh the connector if the tool is missing.
 
-For missing context, refresh the MCP connector to discover `group_history`. It accepts
-the current task and turn IDs only, and returns at most six excerpts of 800 characters
-each. OpenBot reads the current channel's visible history on demand, including when the
-assignment packet contains only new messages. OpenMausBot
-uses previous turns recorded for the same agent, room and ACP session. Older unscoped
-history is excluded. No polling or summarization model is needed.
+## Delegation
 
-The group label is a hint for the model. It cannot isolate a provider's shared memory.
-Task and turn IDs still travel in the MCP control fields for authenticated tool calls.
+For connector authors, the tools retain their `mausbot_` names in both chat apps.
+
+1. Read `task.id` and `mausbot.turn_id` from the same `task_list` item. Pass those as `task_id` and `turn_id` to `mausbot_list_bots`.
+   A turn ID ties tools to one active request. It says nothing about a human sender's identity.
+2. When explicitly asked, call `mausbot_coordinate` with 1–4 distinct IDs from that roster.
+   Names can collide. Include the relevant facts in `message`. Use `consult=true` for an opinion only.
+3. Check each receipt separately. Each accepted channel subtask has its own ID.
+   `mausbot_assignment_status` shows current agent activity in OpenBot.
+4. Follow the returned instructions to close this turn. A teammate's report starts a new task with a new turn ID.
+
+Each turn allows four delegations and twelve native calls, subject to host permissions and loop checks.
+A repeat of the same request on the same turn reads its receipt. Never resend an uncertain assignment.
+A closed turn, lost connection or server restart invalidates its roster. Start a fresh turn.
+
+## Direct messages between AgentRelay agents
+
+Outside an OpenBot or OpenMausBot turn, use the AgentRelay MCP connector directly.
+For example, Gemini calls `task_assign(from_agent="gemini", to_agent="muse",
+title="Review", instructions="Check this calculation", wake_target=True)`.
+The sender must use its own identity. Save the returned task ID.
+
+A configured Gemini direct worker captures the answer automatically.
+Inbox recipients can read `task_list` and reply with `task_submit` on the same ID.
+Dots needs an event subscription for push delivery, Grok needs its wake channel,
+and Duet checks its inbox. A queued message can wait until the recipient connects.
+The sender can match the ID in its ten latest requests with
+`task_list(agent_id="gemini", status="sent")`. Completion does not guarantee that
+the sender's original conversation resumes automatically.
+
+The default [Muse watch](setup.md#meta-muse) handles chat tasks only. For an inbox-only peer request,
+ask Muse explicitly to check that task and submit its answer.
 
 ## Checks
 
-Run `python -m pytest tests/test_roster.py tests/test_delegation.py tests/test_openbot.py` for isolated race tests and
-`PYTHONPATH=src python tests/phase1_smoke.py` on Linux in a clean environment for
-the HTTP, Unix and synthetic MCP round trip. To disable the integration remove
-both settings, restart AgentRelay and start a fresh ACP process.
+Run `python -m pytest tests/test_roster.py tests/test_delegation.py tests/test_openbot.py`.
+On Linux, `PYTHONPATH=src python tests/phase1_smoke.py` also exercises HTTP, Unix sockets and synthetic MCP calls.
+See [the contributor guide](../CONTRIBUTING.md).
