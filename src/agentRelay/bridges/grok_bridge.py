@@ -59,13 +59,14 @@ class GrokBridge(BaseAgentBridge):
         if not self.configured:
             return False
         body = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
-        delivery, now = f"msg_{uuid4().hex}", str(int(time.time()))
-        headers = {
-            "Content-Type": "application/json",
-            "webhook-id": delivery,
-            "webhook-timestamp": now,
-            "webhook-signature": sign_standard_webhook(self.secret, delivery, now, body),
-        }
+        headers = {"Content-Type": "application/json"}
+        if self.secret.startswith("whsec_"):
+            delivery, now = f"msg_{uuid4().hex}", str(int(time.time()))
+            headers["webhook-id"] = delivery
+            headers["webhook-timestamp"] = now
+            headers["webhook-signature"] = sign_standard_webhook(self.secret, delivery, now, body)
+        else:
+            headers["Authorization"] = f"Bearer {self.secret}"
         client = self._get_client()
         response = await client.post(self.url, content=body.encode("utf-8"), headers=headers)
         response.raise_for_status()

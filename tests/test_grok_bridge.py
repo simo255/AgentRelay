@@ -114,3 +114,26 @@ async def test_grok_bridge_reminder_uses_reminder_event() -> None:
     assert len(seen) == 1
     assert seen[0]["event"] == "task.reminder"
     assert seen[0]["task_id"] == "task-grok-1"
+
+
+async def test_grok_bridge_uses_bearer_auth_for_non_whsec_secret() -> None:
+    captured: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(200, json={"success": True, "runUuid": "run-123"})
+
+    secret = "grok-bot-bearer-key-1234567890"
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    bridge = GrokBridge("https://api2.cursor.sh/webhooks/routine", secret, client=client)
+
+    result = await bridge.wake(_sample_task())
+    await client.aclose()
+
+    assert result.delivered is True
+    assert result.status == "dispatched"
+    assert result.delivery_method == "grok_webhook"
+    assert len(captured) == 1
+    req = captured[0]
+    assert req.headers["authorization"] == f"Bearer {secret}"
+    assert "webhook-signature" not in req.headers

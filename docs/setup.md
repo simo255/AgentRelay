@@ -156,7 +156,7 @@ Choose OAuth if asked. An AgentRelay page opens: pick the identity "grok", then 
 
 ### 3. Wake Grok Bot automatically (optional)
 
-Create a Routine on your Grok Bot with a Webhook trigger, copy its URL and whsec_... signing secret into GROK_WEBHOOK_URL and GROK_WEBHOOK_SECRET in .env, then restart AgentRelay. Use this instruction for the routine:
+Create a Routine on your Grok Bot with a Webhook trigger, copy its URL and Bearer key (or whsec_... secret) into GROK_WEBHOOK_URL and GROK_WEBHOOK_SECRET in .env, then restart AgentRelay. Use this instruction for the routine:
 
 ```text
 Call task_list with agent_id "grok". Answer each task, follow its reply_required and progress_required fields, then send each answer with task_submit and agent_id "grok".

@@ -185,9 +185,9 @@ def guides(base: str) -> list[Guide]:
                      "choose Custom and paste this address.", mcp),
                 Step("Approve it", connect.format(agent="grok")),
                 Step("Wake Grok Bot automatically (optional)", "Create a Routine on your Grok Bot "
-                     "with a Webhook trigger, copy its URL and whsec_... signing secret into "
-                     "GROK_WEBHOOK_URL and GROK_WEBHOOK_SECRET in .env, then restart AgentRelay. "
-                     "Use this instruction for the routine:", GROK_PROMPT),
+                     "with a Webhook trigger, copy its URL and Bearer key (or whsec_... secret) "
+                     "into GROK_WEBHOOK_URL and GROK_WEBHOOK_SECRET in .env, then restart "
+                     "AgentRelay. Use this instruction for the routine:", GROK_PROMPT),
                 Step("Send messages or check tasks", "Ask Grok to send a message to OpenMausBot "
                      "(\"mausbot\") or another agent with task_assign. Without the webhook "
                      "routine, send this when a task is waiting in its inbox.",
