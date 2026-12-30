@@ -92,7 +92,8 @@ class MuseBridge(InboxBridge):
     async def wake(self, task: TaskRead) -> DispatchResult:
         # The Muse prompt ignores every other task, so waking it would be useless.
         from_chat = task.from_agent == "mausbot" and not task.notify_origin
-        if not self.session_path or not from_chat:
+        fallback = "muse_peer_fallback" in task.context_refs
+        if not self.session_path or not (from_chat or fallback):
             return await super().wake(task)
         if self.browser_venv:
             if self.worker is None or self.worker.done():

@@ -148,7 +148,15 @@ class AgentRelayRepository:
                 or row.context_refs[0] != "muse_ws"
             ):
                 return False
-            row.context_refs = [r for r in row.context_refs if r != "muse_ws"]
+            worker = await session.get(Delivery, (task_id, "worker"))
+            if worker is None or worker.data_json.get("sent"):
+                return False
+            # Only a worker can grant a peer request access to the watch.
+            peer = (
+                row.notify_origin and row.from_agent != "muse"
+                and not row.app and not row.thread_key
+            )
+            row.context_refs = (["muse_peer_fallback"] if peer else []) + row.context_refs[1:]
             row.status = "queued"
             row.updated_at = utc_now()
             await session.execute(delete(Delivery).where(Delivery.task_id == task_id))
@@ -258,10 +266,7 @@ class AgentRelayRepository:
             ]
 
     async def gateway_signal(self, agent_id: str) -> tuple[int, str | None]:
-        """Return the open count and newest ID of tasks sent by an OpenMausBot ACP bot.
-
-        MCP clients cannot create these tasks: notify_origin is always true for them.
-        """
+        """Count chat requests and unsent Muse fallbacks, with an opaque change key."""
         async with self._session_factory() as session:
             stmt = (
                 select(Task.id, Task.status)
@@ -275,8 +280,18 @@ class AgentRelayRepository:
                 .limit(50)
             )
             rows = (await session.execute(stmt)).all()
-        pending = sum(row.status in {"queued", "dispatched", "in_progress"} for row in rows)
-        return pending, rows[0].id if rows else None
+            pending = sum(row.status in {"queued", "dispatched", "in_progress"} for row in rows)
+            markers = [rows[0].id] if rows else []
+            if agent_id == "muse":
+                # A connection can fail after a newer chat arrived. Include both in the key.
+                peers = (await session.scalars(select(Task.id).where(
+                    Task.to_agent == "muse",
+                    Task.status.in_(["queued", "dispatched", "in_progress"]),
+                    Task.context_refs[0].as_string() == "muse_peer_fallback",
+                ))).all()
+                pending += len(peers)
+                markers.extend(sorted(peers))
+        return pending, ":".join(markers) or None
 
     async def abandoned_chats(self, before: datetime) -> list[str]:
         """Return chat messages still open long after their gateway should have closed them."""

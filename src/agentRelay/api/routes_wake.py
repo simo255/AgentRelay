@@ -25,7 +25,7 @@ logging.getLogger("uvicorn.access").addFilter(_HideWakePolls())
 async def muse_wake(request: Request) -> dict[str, Any]:
     """Expose a count and an opaque marker, never a task ID or its content.
 
-    `latest` changes only when the Muse bot in OpenMausBot sends a new message.
+    `latest` tracks chat arrivals and the set of unsent direct peer requests in the watch.
     """
     state = request.app.state
     state.muse_polled_at = time.monotonic()

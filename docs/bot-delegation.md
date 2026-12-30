@@ -117,16 +117,23 @@ For example, Gemini calls `task_assign(from_agent="gemini", to_agent="muse",
 title="Review", instructions="Check this calculation", wake_target=True)`.
 The sender must use its own identity. Save the returned task ID.
 
-A configured Gemini direct worker captures the answer automatically.
-Inbox recipients can read `task_list` and reply with `task_submit` on the same ID.
+A configured Muse or Gemini direct worker captures the answer automatically.
+Other recipients can read `task_list` and reply with `task_submit` on the same ID.
 Dots needs an event subscription for push delivery, Grok needs its wake channel,
 and Duet checks its inbox. A queued message can wait until the recipient connects.
 The sender can match the ID in its ten latest requests with
 `task_list(agent_id="gemini", status="sent")`. Completion does not guarantee that
 the sender's original conversation resumes automatically.
 
-The default [Muse watch](setup.md#meta-muse) handles chat tasks only. For an inbox-only peer request,
-ask Muse explicitly to check that task and submit its answer.
+If the direct connection to Muse fails before it is ready, AgentRelay tries once more.
+If both attempts fail, the [Muse watch](setup.md#meta-muse) picks up the same task
+with `muse_peer_fallback` set to `true`. Older watches that accept only chat messages
+need the updated instructions. A request sent with `wake_target=False` stays in the
+inbox until Muse checks it manually.
+
+If Muse may already have received a message, AgentRelay checks history for the reply.
+Check Muse before using **Send again**. It creates a new task and tries the direct
+route again when the worker is configured.
 
 ## Checks
 

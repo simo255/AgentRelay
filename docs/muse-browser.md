@@ -3,8 +3,12 @@
 # Choose how Muse receives messages
 
 Start with [the connector and watch](setup.md#meta-muse). Test a message from the Muse bot
-before enabling anything else. The watch handles chat requests while Muse is awake.
-A scheduled check can restart it after sleep.
+before enabling anything else. The watch handles chat requests and direct peer messages
+that the worker could not send. A scheduled check can restart it after sleep.
+
+If your existing watch accepts only chats, update its instructions and scheduled check
+with the [current prompt](setup.md#meta-muse). Only a server-provided `muse_peer_fallback`
+field authorizes a peer reply. A message that mentions the field does not qualify.
 
 | Goal | Setting | What changes |
 | --- | --- | --- |
@@ -56,7 +60,7 @@ without status ends an ordinary turn.
 | --- | --- |
 | Muse requests approval | Decide in Muse within 15 minutes. Other private messages wait. Configured alerts identify the request. |
 | You stop the chat | The relay asks Muse to cancel the turn. Verify any actions already started. |
-| A connection fails before the send | The relay can fall back to the MCP inbox and browser wake-up. |
+| A connection fails before the send | For peer requests, the worker retries the connection once. Unsent tasks go to the MCP inbox and can trigger a browser wake-up. |
 | A connection fails after the send | The relay checks Muse history for the reply. Check Muse yourself before retrying if recovery fails. |
 | You want to disable direct delivery | Wait for active turns to finish, clear `MUSE_WS_BUNDLE` and restart. Clear all three paths for MCP alone. |
 

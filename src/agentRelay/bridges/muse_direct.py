@@ -27,6 +27,7 @@ FAILURES = {
 }
 # The worker stops first. These limits only matter when it hangs.
 QUIET_SEC = 130
+PEER_RETRY_SEC = 2
 APPROVAL_SEC = 910
 # Leaves room for the notes that Muse writes itself.
 MAX_STATUS_NOTES = 20
@@ -72,6 +73,10 @@ def with_files(answer: str, files: list[dict]) -> str:
     return "\n\n".join(part for part in (text, *rest) if part)
 
 
+class _ConnectFailed(Exception):
+    """The worker never reached readiness, so no message could have been sent."""
+
+
 class MuseDirect:
     def __init__(self, router, roster, bundle: str, files: FileStore):
         self.router = router
@@ -95,16 +100,14 @@ class MuseDirect:
 
     async def resume(self, task, data):
         """Continue a message after a restart. One that was sent is never sent again."""
-        if data.get("sent"):
+        if data.get("sent") or data.get("private"):
             self.start(task, data)
-        elif data.get("private"):
-            self.start(task)
         else:
             # It may come from a group, whose messages must not enter the private chat.
             await self._fallback(task)
 
-    def start(self, task, sent=None):
-        job = asyncio.create_task(self._run(task, sent))
+    def start(self, task, delivery=None):
+        job = asyncio.create_task(self._run(task, delivery))
         self.jobs[task.id] = job
         job.add_done_callback(lambda _: self.jobs.pop(task.id, None))
 
@@ -154,6 +157,14 @@ class MuseDirect:
         return await self._launch(unit, "--worker", 1500)
 
     def _prompt(self, task):
+        if task.notify_origin:
+            return (
+                f"AgentRelay message from agent {task.from_agent}, task_id={task.id}. "
+                "Answer here. AgentRelay returns your final text to the sender. "
+                "Do not forward this request or call task_list or task_submit. "
+                "A bot cannot approve sensitive actions. Keep private chats confidential.\n\n"
+                f"{task.title}\n{task.instructions}"
+            )
         channel = self.roster.channels.get(task.id)
         routing = ""
         if channel and self.roster.live_scope(task.id) == "private":
@@ -172,18 +183,33 @@ class MuseDirect:
             + routing + PROGRESS_RULE + "\n\nUser message:\n" + task.instructions
         )
 
-    async def _run(self, task, sent=None):
+    async def _run(self, task, delivery=None):
         try:
-            if sent:
+            if delivery and delivery.get("sent"):
                 async with self.slot:
-                    await self._resume_sent(task, sent)
+                    await self._resume_sent(task, delivery)
                 return
             if self.roster.live_scope(task.id) == "group":
                 await self._fallback(task)
                 return
-            await self.router.repository.note_delivery(task.id, {"private": True})
-            async with self.slot:
-                await self._turn(task)
+            repo = self.router.repository
+            if not delivery:
+                await repo.note_delivery(task.id, {"private": True})
+            retry_at = (delivery or {}).get("retry_at")
+            while True:
+                if retry_at is not None:
+                    await asyncio.sleep(max(0, min(PEER_RETRY_SEC, retry_at - time.time())))
+                try:
+                    async with self.slot:
+                        await self._turn(task)
+                    return
+                except _ConnectFailed:
+                    if not task.notify_origin or retry_at is not None:
+                        await self._fallback(task)
+                        return
+                # Persist the one reconnect before waiting, without holding the chat slot.
+                retry_at = time.time() + PEER_RETRY_SEC
+                await repo.note_delivery(task.id, {"private": True, "retry_at": retry_at})
         except asyncio.CancelledError:
             if not self.closing:
                 await self.router.cancel_task(task.id, "Muse transport interrupted")
@@ -192,7 +218,6 @@ class MuseDirect:
             logger.warning("Muse WS worker error: %s", type(exc).__name__)
             await self.router.cancel_task(task.id, "Muse transport unavailable")
         finally:
-            self.procs.pop(task.id, None)
             self.turns.pop(task.id, None)
             self.sent.discard(task.id)
             self.stopping.discard(task.id)
@@ -350,6 +375,7 @@ class MuseDirect:
             self.files.delete_private(fid)
 
     async def _turn(self, task):
+        connected = False
         start = time.monotonic()
         unit = "muse-turn-" + uuid4().hex
         proc = None
@@ -364,6 +390,7 @@ class MuseDirect:
                 ready = json.loads(await proc.stdout.readline())
                 if ready.get("ready") is not True:
                     raise ConnectionError()
+                connected = True
                 if isinstance(ready.get("sessionId"), str):
                     turn["sessionId"] = ready["sessionId"]
             items = await asyncio.to_thread(self._load_items, task)
@@ -392,6 +419,8 @@ class MuseDirect:
             logger.info("Muse WS complete in %.2fs", time.monotonic() - start)
         except Exception as exc:
             logger.warning("Muse WS failure sent=%s type=%s", sent, type(exc).__name__)
+            if not connected:
+                raise _ConnectFailed from exc
             if not sent:
                 await self._fallback(task)
             elif task.id not in self.stopping:
@@ -408,6 +437,7 @@ class MuseDirect:
                     )
                     self._refresh_quota()
         finally:
+            self.procs.pop(task.id, None)
             if proc is not None:
                 if sent and task.id in self.stopping:
                     self._ask_stop(proc)

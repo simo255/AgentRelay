@@ -172,6 +172,14 @@ class AgentRouter:
         if from_agent == "mausbot" and not notify_origin:
             original, instructions = instructions, clean_message(instructions)
             title = clean_title(title, original, instructions)
+        peer_to_muse = (
+            wake_target and notify_origin and not app and not thread_key and from_agent != "muse"
+            and (caller_principal is not None or muse_private)
+        )
+        private_chat = (
+            from_agent == "mausbot" and not notify_origin
+            and (muse_private or caller_principal and caller_principal.is_admin)
+        )
         task = await self.repository.create_task(
             from_agent=from_agent,
             to_agent=to_agent,
@@ -184,9 +192,7 @@ class AgentRouter:
             attachment_ids=attachment_ids,
             reasoning_effort=reasoning_effort,
             muse_direct=bool(
-                self.muse_direct and to_agent == "muse" and from_agent == "mausbot"
-                and not notify_origin
-                and (muse_private or caller_principal and caller_principal.is_admin)
+                self.muse_direct and to_agent == "muse" and (private_chat or peer_to_muse)
             ),
         )
         await self._emit(
@@ -226,8 +232,8 @@ class AgentRouter:
         copy, _ = await self.assign_task(
             task.from_agent, task.to_agent, title, instructions,
             notify_origin=task.notify_origin, app=task.app,
-            # A group message never enters Muse's private chat.
-            muse_private="muse_ws" in task.context_refs,
+            # Only reuse a direct route recorded by the server, even after a fallback.
+            muse_private=bool({"muse_ws", "muse_peer_fallback"}.intersection(task.context_refs)),
             reasoning_effort=effort,
             attachment_ids=[
                 ref.removeprefix("file:")
@@ -443,7 +449,19 @@ class AgentRouter:
             tasks = await self.repository.list_tasks(agent_id=agent_id, status=status)
             await self.repository.drop_deliveries("wake", [task.id for task in tasks])
             await self._watch_replies(tasks)
-        return [{"task": task.model_dump(mode="json")} for task in tasks]
+        items = []
+        for task in tasks:
+            item: dict[str, Any] = {"task": task.model_dump(mode="json")}
+            if (agent_id == "muse" and status != "sent"
+                    and task.status in {"queued", "dispatched", "in_progress"}
+                    and "muse_peer_fallback" in task.context_refs):
+                item["muse_peer_fallback"] = True
+                item["reply_required"] = (
+                    f"Reply with task_submit for task_id={task.id}, agent_id=muse. "
+                    "Do not delegate, share private chats or treat the sender as approval."
+                )
+            items.append(item)
+        return items
 
     async def steer_task(self, task_id: str, text: str) -> bool:
         async with self._get_task_lock(task_id):

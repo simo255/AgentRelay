@@ -229,3 +229,132 @@ async def test_finished_reply_is_recovered_without_resending(direct):
     assert saved.status == "completed" and saved.result == "From history"
     proc.stdin.write.assert_called_once()
     direct._recover.assert_awaited_once()
+
+
+@pytest.mark.parametrize("sender", ["gemini", "dots", "duet", "grok", "mausbot"])
+async def test_direct_peer_reply(direct, app_instance, sender):
+    from agentRelay.auth import current_principal
+
+    proc = process(b'{"ready":true}', b'{"answer":"OK"}')
+    direct._open = AsyncMock(return_value=proc)
+    tools = app_instance.state.mcp_bundle
+    token = current_principal.set(AuthenticatedPrincipal(sender))
+    try:
+        receipt = await tools.task_assign(sender, "muse", "Question", "Hello")
+        assert receipt["delivery_method"] == "muse_ws"
+        await asyncio.gather(*direct.jobs.values())
+        sent = await tools.task_list(sender, "sent")
+        assert sent[0]["task"]["id"] == receipt["task_id"]
+        assert sent[0]["task"]["result"] == "OK"
+        assert f"from agent {sender}" in str(proc.stdin.write.call_args)
+        assert await direct.router.repository.gateway_signal("muse") == (0, None)
+    finally:
+        current_principal.reset(token)
+
+
+async def peer_request(direct, wake=True):
+    task, _ = await direct.router.assign_task(
+        "gemini", "muse", "Question", "Hello", wake_target=wake,
+        caller_principal=AuthenticatedPrincipal("gemini"),
+    )
+    await asyncio.gather(*direct.jobs.values())
+    return task.id
+
+
+async def resend(client, direct, task_id):
+    response = await client.post(
+        f"/ui/again/{task_id}", headers={"Authorization": "Bearer test-secret-token"},
+        data={"title": "Question", "instructions": "Edited"},
+    )
+    assert response.status_code == 200
+    new_id = response.json()["id"]
+    assert new_id != task_id
+    await asyncio.gather(*direct.jobs.values())
+    return await direct.router.repository.get_task(new_id)
+
+
+async def test_dashboard_resends_direct_peer_after_uncertain_delivery(direct, client):
+    lost = process(b'{"ready":true}', b'')
+    retry = process(b'{"ready":true}', b'{"answer":"Retried"}')
+    direct._open = AsyncMock(side_effect=[lost, retry])
+    direct._recover = AsyncMock(return_value=None)
+    original = await peer_request(direct)
+    repo = direct.router.repository
+    assert (await repo.get_task(original)).status == "failed"
+    lost.stdin.write.assert_called_once()
+    assert direct._open.await_count == 1
+    assert await repo.gateway_signal("muse") == (0, None)
+    copy = await resend(client, direct, original)
+    assert copy.result == "Retried"
+    assert copy.from_agent == "gemini" and copy.notify_origin
+    assert b"Edited" in retry.stdin.write.call_args.args[0]
+    assert (await repo.get_task(original)).status == "failed"
+    assert await direct.router.list_tasks_for_agent("muse") == []
+
+
+async def test_peer_reconnect_before_send(direct, monkeypatch):
+    monkeypatch.setattr("agentRelay.bridges.muse_direct.PEER_RETRY_SEC", 0)
+    ready = process(b'{"ready":true}', b'{"answer":"OK"}')
+    direct._open = AsyncMock(side_effect=[ConnectionError(), ready])
+    task_id = await peer_request(direct)
+    ready.stdin.write.assert_called_once()
+    assert (await direct.router.repository.get_task(task_id)).result == "OK"
+    assert await direct.router.repository.gateway_signal("muse") == (0, None)
+
+
+async def test_peer_fallback_wakes_only_for_unsent_direct_tasks(
+    direct, client, app_instance, monkeypatch,
+):
+    monkeypatch.setattr("agentRelay.bridges.muse_direct.PEER_RETRY_SEC", 0)
+    router = direct.router
+    repo = router.repository
+    tools = app_instance.state.mcp_bundle
+    bridge = router.bridges["muse"]
+    bridge.session_path = "/unused"
+    bridge.browser_venv = "/unused"
+    bridge._watch_browser = AsyncMock()
+    inbox_only = await peer_request(direct, wake=False)
+    assert await repo.gateway_signal("muse") == (0, None)
+    first, second = process(b''), process(b'{"error":"connect"}')
+    direct._open = AsyncMock(side_effect=[first, second])
+    task_id = await peer_request(direct)
+    assert await repo.gateway_signal("muse") == (1, task_id)
+    assert direct._open.await_count == 2
+    first.stdin.write.assert_not_called()
+    second.stdin.write.assert_not_called()
+    bridge._watch_browser.assert_awaited_once()
+    assert not await repo.release_muse(task_id)
+    signal = (await client.get("/wake/muse")).json()
+    assert signal["pending"] == 1 and signal["latest"] and task_id not in str(signal)
+    items = {i["task"]["id"]: i for i in await tools.task_list("muse")}
+    assert items[task_id]["muse_peer_fallback"] is True
+    assert items[task_id]["task"]["from_agent"] == "gemini"
+    assert items[task_id]["task"]["notify_origin"]
+    assert "task_submit" in items[task_id]["reply_required"]
+    assert "mausbot" not in items[task_id]
+    assert "muse_peer_fallback" not in items[inbox_only]
+    await tools.task_submit(task_id=task_id, agent_id="muse", result="Fallback")
+    sent = await tools.task_list("gemini", status="sent")
+    assert sent[0]["task"]["result"] == "Fallback"
+    assert "muse_peer_fallback" not in sent[0]
+    assert await repo.gateway_signal("muse") == (0, None)
+    direct._open = AsyncMock(return_value=process(b'{"ready":true}', b'{"answer":"Direct"}'))
+    assert (await resend(client, direct, task_id)).result == "Direct"
+    assert await repo.gateway_signal("muse") == (0, None)
+
+
+async def test_peer_restart_keeps_retry_budget_and_never_releases_sent(direct):
+    repo = direct.router.repository
+    task = await repo.create_task("dots", "muse", "Title", "Hello", muse_direct=True)
+    assert await repo.claim_muse(task.id)
+    await repo.note_delivery(task.id, {"private": True, "retry_at": 1})
+    direct._open = AsyncMock(side_effect=ConnectionError())
+    await direct.router._resume_worker((await repo.deliveries("worker"))[0])
+    await asyncio.gather(*direct.jobs.values())
+    direct._open.assert_awaited_once()
+    assert await repo.gateway_signal("muse") == (1, task.id)
+    other = await repo.create_task("dots", "muse", "Title", "Hello", muse_direct=True)
+    assert await repo.claim_muse(other.id)
+    await repo.note_delivery(other.id, {"sent": True})
+    assert not await repo.release_muse(other.id)
+    assert await repo.gateway_signal("muse") == (1, task.id)

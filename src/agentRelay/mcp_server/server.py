@@ -178,6 +178,9 @@ def create_mcp_server(
         ALWAYS use this tool (with wake_target=True) when the user asks to send, forward,
         or transmit a message to MausBot ('mausbot'), Claude ('duet'), Gemini ('gemini'),
         Grok ('grok'), Meta Muse ('muse') or ChatGPT ('dots').
+        Send directly under your own agent ID. No OpenBot turn is needed.
+        Match the returned task_id against task_list(agent_id=your ID, status='sent')
+        to read the reply. A queued task waits for the recipient to check its inbox.
         Exception: while answering a task that has a `mausbot` field, use mausbot_coordinate
         to reach OpenMausBot bots instead.
         """
